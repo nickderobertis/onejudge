@@ -3635,7 +3635,7 @@
     "properties": {
       "agent_session": {
         "default": null,
-        "description": "The session the agent side's turns are threaded under, in place of the\n`<session>-skill` derived from `session` (`Settings::agent_session`). Set\nit to the `control.session` an earlier run's report named to continue that\nrun's agent conversation; the supervisor side still derives from `session`,\nso it starts fresh under a new one.",
+        "description": "The session the agent side's turns are threaded under, in place of the\nname `agent_session_name` derives from `session` (`Settings::agent_session`;\nblank is unset). Set it to the `control.session` an earlier run's report\nnamed to continue that run's agent conversation; the supervisor side still\nderives from `session`, so it starts fresh under a new one.",
         "type": [
           "string",
           "null"

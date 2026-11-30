@@ -266,10 +266,10 @@ pub struct Settings {
     /// The base name for the caller-owned session threaded across turns. Use a
     /// distinct value per run to avoid colliding in the harness's on-disk session
     /// store. The engine derives the agent side's session from it with
-    /// [`agent_session_name`](crate::agent_session_name) (`<base>-skill`, unless
+    /// [`agent_session_name`](crate::agent_session_name) (unless
     /// [`Settings::agent_session`] names one) and the supervisor side's with
-    /// [`supervisor_session_name`](crate::supervisor_session_name) (`<base>-user`),
-    /// always threading them to the provider; a provider that cannot continue a session
+    /// [`supervisor_session_name`](crate::supervisor_session_name), always
+    /// threading them to the provider; a provider that cannot continue a session
     /// (e.g. a harness with no headless session id) degrades gracefully by
     /// re-inlining the transcript.
     pub session_name: String,

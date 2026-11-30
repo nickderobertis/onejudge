@@ -59,10 +59,10 @@ pub struct Config {
     #[serde(default)]
     pub session: Option<String>,
     /// The session the agent side's turns are threaded under, in place of the
-    /// `<session>-skill` derived from `session` (`Settings::agent_session`). Set
-    /// it to the `control.session` an earlier run's report named to continue that
-    /// run's agent conversation; the supervisor side still derives from `session`,
-    /// so it starts fresh under a new one.
+    /// name `agent_session_name` derives from `session` (`Settings::agent_session`;
+    /// blank is unset). Set it to the `control.session` an earlier run's report
+    /// named to continue that run's agent conversation; the supervisor side still
+    /// derives from `session`, so it starts fresh under a new one.
     #[serde(default)]
     pub agent_session: Option<String>,
     /// Optional criteria to score the finished transcript with.
@@ -1709,6 +1709,20 @@ user:
         let err = Overrides::from_env(|k| (k == "ONEJUDGE_PROVIDER").then(|| "nope".to_string()))
             .unwrap_err();
         assert!(matches!(err, CliError::Config(m) if m.contains("ONEJUDGE_PROVIDER")));
+    }
+
+    #[test]
+    fn agent_session_names_the_agent_side_and_a_blank_one_is_unset() {
+        let plan = |yaml: &str| Config::from_yaml(yaml).unwrap().into_plan().unwrap();
+        let named = plan("task: t\nsession: s\nagent_session: earlier-skill\n");
+        assert_eq!(
+            named.settings.agent_session.as_deref(),
+            Some("earlier-skill")
+        );
+        assert_eq!(named.settings.session_name, "s");
+        for yaml in ["task: t\n", "task: t\nagent_session: \"\"\n"] {
+            assert_eq!(plan(yaml).settings.agent_session, None, "{yaml}");
+        }
     }
 
     #[test]

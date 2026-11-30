@@ -331,3 +331,28 @@ fn the_judge_only_path_hands_the_judge_the_agent_sides_session() {
     );
     assert_eq!(named, ["earlier-run-skill"]);
 }
+
+#[test]
+fn the_documented_names_are_the_ones_the_functions_return() {
+    // docs/contract.md states each rule's string beside its function, so it is
+    // held to the functions here rather than by convention.
+    let contract = include_str!("../../../docs/contract.md");
+    for (function, name) in [
+        ("agent_session_name", agent_session_name("<base>")),
+        ("supervisor_session_name", supervisor_session_name("<base>")),
+    ] {
+        let stated = format!("`onejudge::{function}(base)` → `{name}`");
+        assert!(
+            contract.contains(&stated),
+            "docs/contract.md lacks {stated}"
+        );
+    }
+    let control = include_str!("../../../docs/control.md");
+    for named in [
+        "onejudge::agent_session_name(base)",
+        "onejudge::supervisor_session_name(base)",
+        "agent_session:",
+    ] {
+        assert!(control.contains(named), "docs/control.md lacks {named}");
+    }
+}

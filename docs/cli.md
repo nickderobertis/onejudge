@@ -328,7 +328,7 @@ counting the rest. The listing is re-read on every judge-side turn. Empty (the
 default) leaves every prompt unchanged; the read-only tool allowlist and the
 `git_status` / `git_diff` requests are the same either way.
 | `session` | the caller-owned session name threaded across turns, and the base of every party's history name |
-| `agent_session` | the session the worker's turns are threaded under instead of `<session>-skill` — an earlier run's `control.session`, to continue that agent conversation while the supervisor starts fresh |
+| `agent_session` | the session the worker's turns are threaded under instead of the one derived from `session` (blank is unset) — an earlier run's `control.session`, to continue that agent conversation while the supervisor starts fresh |
 | `evals` | optional criteria to score the finished transcript: each has a `criterion`, a `kind` (`boolean` / `numeric`), and — for numeric — a `scale: [min, max]` |
 | `assessment` | optional prompt for one free-text judgement over the finished transcript and its tool actions |
 
