@@ -1,5 +1,6 @@
 {
   "run_config": {
+    "agent_session": "agent_session",
     "allow_writable_judges": "allow_writable_judges",
     "args": "args",
     "artifacts": "artifacts",

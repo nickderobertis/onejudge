@@ -90,6 +90,7 @@ Config {
     session: Some(
         "ctl-baseline",
     ),
+    agent_session: None,
     evals: [],
     assessment: None,
 }

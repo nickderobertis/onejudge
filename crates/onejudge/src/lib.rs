@@ -116,7 +116,7 @@ pub use engine::{
     NOOP_SETTLE_LIMIT,
 };
 pub use error::{Error, ProviderErrorKind, Result};
-pub use history_name::{HistoryScope, JudgeSideCall};
+pub use history_name::{agent_session_name, supervisor_session_name, HistoryScope, JudgeSideCall};
 pub use judge_input::{JudgeInput, JudgedFile, DEFAULT_JUDGE_INPUT_NAME};
 pub use llmlint::{LlmlintProvider, DEFAULT_LLMLINT_BIN, LLMLINT_MIN_VERSION};
 pub use note::{

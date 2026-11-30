@@ -183,9 +183,29 @@ reason beside it means it was asked for and could not be honored — a different
 fact, and the one a supervisor has to route around. See
 [control.md](control.md).
 
+**The session names each party is threaded under.** `Settings.session_name` (the
+config's `session:`, the CLI's `--session`) is the run's **base**, and the engine
+threads its turns under two names derived from it by two public functions — the one
+source of each rule, so a caller that must reach a party's conversation before the
+run starts takes the name from there rather than copying it:
+
+- `onejudge::agent_session_name(base)` → `<base>-skill`: every agent-side turn,
+  unless the run names `Settings.agent_session`.
+- `onejudge::supervisor_session_name(base)` → `<base>-user`: every supervisor turn
+  (it is `HistoryScope::new(base).name(JudgeSideCall::User)`; a panel of more than
+  one judge suffixes it with each judge's label).
+
+`Settings.agent_session` (`Settings::with_agent_session`; the config key
+`agent_session:` beside `session:`) replaces the agent side's name and leaves the
+supervisor's alone. Set it to the `control.session` an earlier run's report named
+and that run's agent conversation **continues**, while a new base gives the
+supervisor a fresh one. Unset (the default), every run threads exactly
+`agent_session_name(base)`.
+
 **Two pairs, one per party** (v11). `control` is the worker's turn, addressed by the
-`<base>-skill` session; `supervisor_control` is the judge's decision, addressed by
-`<base>-user`. They are different sockets and are refused independently — a harness
+agent side's session (`agent_session` when set, else `agent_session_name(base)`);
+`supervisor_control` is the judge's decision, addressed by
+`supervisor_session_name(base)`. They are different sockets and are refused independently — a harness
 that can be interrupted on one side is not thereby interruptible on the other — so
 a reader that has one address and assumes the other holds a lever it does not have.
 Under a [judge panel](judges.md) it is the **first** judge's. Through 0.8.1 the CLI

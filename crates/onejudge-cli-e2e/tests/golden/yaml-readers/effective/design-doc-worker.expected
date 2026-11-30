@@ -48,6 +48,7 @@ Config {
     session: Some(
         "design-doc-1791914083609-3915989-worker",
     ),
+    agent_session: None,
     evals: [],
     assessment: None,
 }

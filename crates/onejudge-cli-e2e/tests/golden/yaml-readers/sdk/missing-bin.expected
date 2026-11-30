@@ -26,6 +26,7 @@ Config {
     task: None,
     user: None,
     session: None,
+    agent_session: None,
     evals: [],
     assessment: None,
 }

@@ -41,7 +41,8 @@ no socket, no extra process. `true` adds `--control` to **both** parties'
 `oneharness run`: the worker's turn and the supervisor's decision.
 
 They are two addresses, not one, because the engine mints two session handles —
-`<base>-skill` for the worker and `<base>-user` for the supervisor — and oneharness
+`agent_session_name(base)` for the worker and `supervisor_session_name(base)` for the
+supervisor — and oneharness
 derives the socket from the session name, so `<dir>/control/<name>.sock` differs
 per party. That is the answer to the reason the judge side used to be excluded
 ("giving it a socket would put two runs on one address"): it does not, for a caller
@@ -100,7 +101,12 @@ from what onejudge asked for:
 
 - `session` is the handle oneharness **stored**, which is the caller's name
   sanitized (`Run 42-skill` → `run-42-skill`). An address carrying the
-  unsanitized name resolves to nothing.
+  unsanitized name resolves to nothing. For a worker turn the caller's name is
+  `Settings.agent_session` (config `agent_session:`) when it is set, and
+  `onejudge::agent_session_name(base)` of the run's base otherwise; for a
+  supervisor turn it is `onejudge::supervisor_session_name(base)`. The engine
+  threads each party's turns under exactly those names, so a caller writing an
+  address down before the run starts derives it from the same functions.
 - `session_dir` is the directory of the socket the run really opened, so it is
   right for a configured store as well as the platform default.
 - `cwd` is the string onejudge passed as `oneharness run --cwd`, verbatim, because

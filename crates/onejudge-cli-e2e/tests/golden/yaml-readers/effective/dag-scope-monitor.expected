@@ -96,6 +96,7 @@ Config {
     session: Some(
         "dag-scope-1791915833929-1134731-monitor",
     ),
+    agent_session: None,
     evals: [],
     assessment: None,
 }

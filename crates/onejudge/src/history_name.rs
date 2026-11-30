@@ -94,6 +94,35 @@ impl HistoryScope {
     }
 }
 
+/// The session the **agent side**'s turns are threaded under, for a run whose
+/// [`Settings::session_name`](crate::Settings::session_name) is `base` and which
+/// names no [`Settings::agent_session`](crate::Settings::agent_session):
+/// `<base>-skill`.
+///
+/// The engine threads every worker turn under exactly this name, and it is the
+/// `session` a worker turn's [`ControlAddress`](crate::ControlAddress) reports
+/// (as oneharness sanitized and stored it). A caller that must reach the agent's
+/// conversation before the run starts — to write down where an interrupt goes —
+/// takes the name from here rather than copying the rule.
+#[must_use]
+pub fn agent_session_name(base: &str) -> String {
+    format!("{base}-skill")
+}
+
+/// The session the **supervisor side**'s turns are threaded under, for a run whose
+/// [`Settings::session_name`](crate::Settings::session_name) is `base` and which
+/// has one judge: `<base>-user`, the name
+/// `HistoryScope::new(base).name(JudgeSideCall::User)` gives.
+///
+/// The engine threads every supervisor turn under exactly this name; a
+/// [`JudgePanel`](crate::JudgePanel) of more than one judge suffixes it with each
+/// judge's label. It is the `session` the run's `supervisor_control` address
+/// reports.
+#[must_use]
+pub fn supervisor_session_name(base: &str) -> String {
+    HistoryScope::new(base).name(JudgeSideCall::User)
+}
+
 /// `name`, suffixed `-<label>` when there is a label. The one place a judge's
 /// label joins a name, shared by the history scheme and the panel's per-judge
 /// session so the two cannot drift apart.
@@ -130,6 +159,14 @@ mod tests {
         assert_eq!(scope.name(JudgeSideCall::User), "run-7-user-reviewer");
         assert_eq!(scope.name(JudgeSideCall::Judge), "run-7-judge-reviewer");
         assert_eq!(scope.name(JudgeSideCall::Assess), "run-7-assess-reviewer");
+    }
+
+    #[test]
+    fn the_published_session_names_are_the_ones_every_consumer_relies_on() {
+        // These strings are a contract: oneagentgraph writes a control address
+        // from them before a run starts, so a rename here must fail loudly.
+        assert_eq!(agent_session_name("run-7"), "run-7-skill");
+        assert_eq!(supervisor_session_name("run-7"), "run-7-user");
     }
 
     #[test]

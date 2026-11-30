@@ -242,6 +242,7 @@ class RunConfig(TypedDict, total=False):
     task: Optional[str]
     user: Optional[UserConfig]
     session: Optional[str]
+    agent_session: Optional[str]
     evals: Sequence[EvalConfig]
     assessment: Optional[str]
 
