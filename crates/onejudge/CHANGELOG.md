@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.23.5...onejudge-v0.24.0) - 2026-11-30
+
+### Added
+
+- *(engine)* [**breaking**] publish each side's session names, and continue the agent side under an earlier session ([#261](https://github.com/nickderobertis/onejudge/pull/261))
+
 ## [0.23.5](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.23.4...onejudge-v0.23.5) - 2026-11-18
 
 ### Fixed
