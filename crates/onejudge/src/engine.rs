@@ -12,7 +12,7 @@ use onemessagebus::{Closed, Delivered};
 
 use crate::control::ControlOutcome;
 use crate::error::Result;
-use crate::history_name::{HistoryScope, JudgeSideCall};
+use crate::history_name::HistoryScope;
 use crate::interrupt::{Framing, Redirect, Watch};
 use crate::judge_input::JudgeInput;
 use crate::note::{
@@ -265,11 +265,25 @@ pub struct Settings {
     pub max_turns: u32,
     /// The base name for the caller-owned session threaded across turns. Use a
     /// distinct value per run to avoid colliding in the harness's on-disk session
-    /// store. The engine derives `<base>-skill` and `<base>-user` from it, always
-    /// threading them to the provider; a provider that cannot continue a session
+    /// store. The engine derives the agent side's session from it with
+    /// [`agent_session_name`](crate::agent_session_name) (`<base>-skill`, unless
+    /// [`Settings::agent_session`] names one) and the supervisor side's with
+    /// [`supervisor_session_name`](crate::supervisor_session_name) (`<base>-user`),
+    /// always threading them to the provider; a provider that cannot continue a session
     /// (e.g. a harness with no headless session id) degrades gracefully by
     /// re-inlining the transcript.
     pub session_name: String,
+    /// The session the agent side's turns are threaded under, in place of
+    /// [`agent_session_name`](crate::agent_session_name)`(session_name)`. `None`
+    /// (the default) threads the derived name, as every run always has.
+    ///
+    /// Set it to the `control.session` an earlier run's report named, so the
+    /// harness **continues** that run's agent conversation. The supervisor side is
+    /// unaffected — it stays
+    /// [`supervisor_session_name`](crate::supervisor_session_name)`(session_name)`
+    /// — so a new base gives the supervisor a fresh conversation while the agent
+    /// keeps what it learned.
+    pub agent_session: Option<String>,
     /// Whether a no-op streak may end the loop early. `true` (the default) is the
     /// behaviour every run has always had: [`NOOP_SETTLE_LIMIT`] consecutive
     /// quiet, repeated exchanges settle the run on the work it already has.
@@ -298,6 +312,7 @@ impl Settings {
         Self {
             max_turns: 8,
             session_name: "onejudge".into(),
+            agent_session: None,
             settle_on_noop: true,
         }
     }
@@ -313,6 +328,14 @@ impl Settings {
     #[must_use]
     pub fn with_session_name(mut self, name: impl Into<String>) -> Self {
         self.session_name = name.into();
+        self
+    }
+
+    /// Thread the agent side's turns under `session` instead of the name derived
+    /// from the base (builder style); see [`Settings::agent_session`].
+    #[must_use]
+    pub fn with_agent_session(mut self, session: impl Into<String>) -> Self {
+        self.agent_session = Some(session.into());
         self
     }
 
@@ -898,8 +921,8 @@ impl<'a> Engine<'a> {
         // them; a provider that cannot continue a session degrades gracefully by
         // re-inlining the transcript, so onejudge no longer needs to know the
         // harness's capability up front.
-        let skill_session = format!("{}-skill", self.settings.session_name);
-        let user_session = self.history_scope().name(JudgeSideCall::User);
+        let skill_session = self.agent_session();
+        let user_session = self.supervisor_session();
 
         let mut transcript = Transcript::from_input(&conversation.input);
         let mut totals = Usage::default();
@@ -1432,8 +1455,8 @@ impl<'a> Engine<'a> {
         transcript.push(Message::assistant(input.text.clone()));
         let placed = crate::judge_input::place(input, &conversation.skill.dir)?;
         let turn_index = 1;
-        let skill_session = format!("{}-skill", self.settings.session_name);
-        let user_session = self.history_scope().name(JudgeSideCall::User);
+        let skill_session = self.agent_session();
+        let user_session = self.supervisor_session();
         let persona = user.map_or(JUDGE_ONLY_PERSONA, |u| u.persona.as_str());
         let delivered = self.delivered_notes();
         let rendered =
@@ -1788,6 +1811,21 @@ impl<'a> Engine<'a> {
                 artifacts: &artifacts,
             },
         )
+    }
+
+    /// The session every agent-side turn of this engine's runs is threaded under:
+    /// the caller's [`Settings::agent_session`] when it names one, else the name
+    /// derived from the base.
+    fn agent_session(&self) -> String {
+        self.settings
+            .agent_session
+            .clone()
+            .unwrap_or_else(|| crate::agent_session_name(&self.settings.session_name))
+    }
+
+    /// The session every supervisor turn of this engine's runs is threaded under.
+    fn supervisor_session(&self) -> String {
+        crate::supervisor_session_name(&self.settings.session_name)
     }
 
     /// The scope every judge-side history name of this engine's runs derives

@@ -48,6 +48,7 @@ Config {
     session: Some(
         "onejudge",
     ),
+    agent_session: None,
     evals: [
         EvalConfig {
             criterion: "the code compiles and tests pass",

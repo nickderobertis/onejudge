@@ -32,6 +32,7 @@ Config {
     session: Some(
         "Run 9",
     ),
+    agent_session: None,
     evals: [],
     assessment: None,
 }

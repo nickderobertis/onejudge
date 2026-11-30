@@ -3633,6 +3633,14 @@
     "additionalProperties": false,
     "description": "The whole YAML config for one run. Field defaults let a minimal file (just a\n`task`) work, while `deny_unknown_fields` makes a typo'd key a hard error\ninstead of a silently-ignored setting.",
     "properties": {
+      "agent_session": {
+        "default": null,
+        "description": "The session the agent side's turns are threaded under, in place of the\n`<session>-skill` derived from `session` (`Settings::agent_session`). Set\nit to the `control.session` an earlier run's report named to continue that\nrun's agent conversation; the supervisor side still derives from `session`,\nso it starts fresh under a new one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "assessment": {
         "default": null,
         "description": "Optional prompt for a free-text judgement of the finished transcript.",

@@ -58,6 +58,13 @@ pub struct Config {
     /// `onejudge`.
     #[serde(default)]
     pub session: Option<String>,
+    /// The session the agent side's turns are threaded under, in place of the
+    /// `<session>-skill` derived from `session` (`Settings::agent_session`). Set
+    /// it to the `control.session` an earlier run's report named to continue that
+    /// run's agent conversation; the supervisor side still derives from `session`,
+    /// so it starts fresh under a new one.
+    #[serde(default)]
+    pub agent_session: Option<String>,
     /// Optional criteria to score the finished transcript with.
     #[serde(default)]
     pub evals: Vec<EvalConfig>,
@@ -460,6 +467,9 @@ impl Config {
         let mut settings = Settings::new();
         if let Some(session) = self.session.filter(|s| !s.is_empty()) {
             settings = settings.with_session_name(session);
+        }
+        if let Some(agent_session) = self.agent_session.filter(|s| !s.is_empty()) {
+            settings = settings.with_agent_session(agent_session);
         }
 
         let skill = build_skill(self.skill, self.system_prompt.unwrap_or_default())?;

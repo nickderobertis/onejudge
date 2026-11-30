@@ -92,6 +92,7 @@ Config {
     session: Some(
         "baseline",
     ),
+    agent_session: None,
     evals: [
         EvalConfig {
             criterion: "echo",

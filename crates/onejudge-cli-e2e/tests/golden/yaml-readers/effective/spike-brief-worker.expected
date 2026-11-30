@@ -48,6 +48,7 @@ Config {
     session: Some(
         "spike-brief-1791914000361-3763018-worker",
     ),
+    agent_session: None,
     evals: [],
     assessment: None,
 }
