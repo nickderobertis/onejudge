@@ -4908,8 +4908,9 @@ fn with_no_mode_configured_the_harness_argv_is_0_15_0s_and_the_judge_prompts_car
         for call in judged {
             assert_one_contract(&prompt_of(call));
         }
+        let harness = without_partial_messages(seam, &outcome.harness);
         assert_eq!(
-            recorded["harness"],
+            serde_json::Value::from(harness.clone()),
             one_contract_baseline(seam)["harness"],
             "{seam:?}: the harness argv or a judge prompt differs from the recorded baseline"
         );
@@ -4931,10 +4932,37 @@ fn with_no_mode_configured_the_harness_argv_is_0_15_0s_and_the_judge_prompts_car
             })
             .collect();
         assert_eq!(
-            outcome.harness, released,
+            harness, released,
             "{seam:?}: more than the evidence contract differs from onejudge 0.15.0"
         );
     }
+}
+
+/// `harness` with the `--include-partial-messages` the linked oneharness renders
+/// after `--verbose` on every Claude Code `stream-json` call removed, after
+/// asserting each call carries it. oneharness-core 0.35.3 added the flag so a
+/// stream reports each model call's final output tokens; it is the harness
+/// argv's, not onejudge's, and touches no permission mode, so the baselines —
+/// captured before it, the 0.15.0 one from a release that cannot be re-run —
+/// stay byte-for-byte what they recorded.
+#[cfg(unix)]
+fn without_partial_messages(seam: Seam, harness: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    harness
+        .iter()
+        .map(|call| {
+            let argv = argv_of(call);
+            let at = argv
+                .windows(2)
+                .position(|w| w == ["--verbose", "--include-partial-messages"])
+                .unwrap_or_else(|| panic!("{seam:?}: no streamed partial messages: {argv:?}"));
+            let mut call = call.clone();
+            call["argv"]
+                .as_array_mut()
+                .expect("an argv array")
+                .remove(at + 1);
+            call
+        })
+        .collect()
 }
 
 /// `text` as it appears inside a JSON string literal.

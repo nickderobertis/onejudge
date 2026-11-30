@@ -56,11 +56,11 @@ pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 /// report changed. The linked core may be newer than the one this floor embeds
 /// so long as both write the same report schema: what ties the two is
 /// [`MIN_ONEHARNESS_REPORT_SCHEMA`], and the gate below is written against that.
-const MIN_ONEHARNESS: &str = "0.30.0";
+const MIN_ONEHARNESS: &str = "0.32.0";
 
 /// The oneharness **report schema** the [`MIN_ONEHARNESS`] CLI writes, read off
-/// the `oneharness-core` that release embeds (`oneharness` 0.30.0 depends on
-/// `^0.33.0`, whose `domain::report::SCHEMA_VERSION` is `0.15`). The gate holds
+/// the `oneharness-core` that release embeds (`oneharness` 0.32.0 depends on
+/// `^0.35.0`, whose `domain::report::SCHEMA_VERSION` is `0.16`). The gate holds
 /// the linked core's declared schema equal to it (see [`MIN_ONEHARNESS`] for why
 /// the schema, not a version, is what ties the two), so a relink that moves the
 /// report fails until the floor and this constant follow.
@@ -69,10 +69,11 @@ const MIN_ONEHARNESS: &str = "0.30.0";
 /// operator sees names a schema, and a second number in a CLI message would be
 /// one more copy to drift.
 #[cfg(test)]
-const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.15";
+const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.16";
 
 /// The oldest `oneharness-core` this crate may be built against: the release
-/// that declares `[harness.codex] skip_git_repo_check`, without which every
+/// that parses report schema `0.16`, the one [`MIN_ONEHARNESS`] writes. From
+/// 0.34.0 it declares `[harness.codex] skip_git_repo_check`, without which every
 /// config onejudge reads with the linked loader refuses that key. From 0.33.1 it
 /// writes a redirect's replacement before the harness's stdin closes (and so
 /// before the interrupted turn can end),
@@ -83,7 +84,7 @@ const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.15";
 /// layered config list and per-run history pointer reader. The manifest requirement is held to it by
 /// the gate below.
 #[cfg(test)]
-const MIN_ONEHARNESS_CORE: &str = "0.34.0";
+const MIN_ONEHARNESS_CORE: &str = "0.35.0";
 
 /// Errors surfaced by the CLI. Config/validation problems are separated from IO
 /// and engine failures so the entrypoint can exit with a fitting code.
