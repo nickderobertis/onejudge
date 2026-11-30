@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.1](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.24.0...onejudge-v0.24.1) - 2026-11-30
+
+### Fixed
+
+- *(deps)* link oneharness-core 0.36 and the oneharness release built on it ([#265](https://github.com/nickderobertis/onejudge/pull/265))
+
 ## [0.24.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.23.5...onejudge-v0.24.0) - 2026-11-30
 
 ### Added
