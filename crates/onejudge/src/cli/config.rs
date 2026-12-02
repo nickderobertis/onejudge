@@ -65,6 +65,13 @@ pub struct Config {
     /// derives from `session`, so it starts fresh under a new one.
     #[serde(default)]
     pub agent_session: Option<String>,
+    /// Compact a side's conversation while it is idle, once it is larger than
+    /// that side's threshold (`agent_above_tokens`, `supervisor_above_tokens`;
+    /// each a positive token count). Absent — the default — compacts nothing.
+    /// onejudge never compacts on its own: `onejudge compact` and a host calling
+    /// `Plan::idle_compaction` between turns do (`docs/idle-compact.md`).
+    #[serde(default)]
+    pub idle_compact: Option<crate::IdleCompact>,
     /// Optional criteria to score the finished transcript with.
     #[serde(default)]
     pub evals: Vec<EvalConfig>,
@@ -470,6 +477,9 @@ impl Config {
         }
         if let Some(agent_session) = self.agent_session.filter(|s| !s.is_empty()) {
             settings = settings.with_agent_session(agent_session);
+        }
+        if let Some(idle_compact) = self.idle_compact {
+            settings = settings.with_idle_compact(idle_compact);
         }
 
         let skill = build_skill(self.skill, self.system_prompt.unwrap_or_default())?;

@@ -1,5 +1,6 @@
 {
   "run_config": {
+    "agent_above_tokens": "agent_above_tokens",
     "agent_session": "agent_session",
     "allow_writable_judges": "allow_writable_judges",
     "args": "args",
@@ -14,6 +15,7 @@
     "done_when": "done_when",
     "evals": "evals",
     "events": "events",
+    "idle_compact": "idle_compact",
     "instructions": "instructions",
     "judge": "judge",
     "judge_config": "judge_config",
@@ -29,6 +31,7 @@
     "settle_on_noop": "settle_on_noop",
     "skill": "skill",
     "stream": "stream",
+    "supervisor_above_tokens": "supervisor_above_tokens",
     "system_prompt": "system_prompt",
     "task": "task",
     "user": "user",

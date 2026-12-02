@@ -3378,6 +3378,31 @@
         ],
         "type": "object"
       },
+      "IdleCompact": {
+        "additionalProperties": false,
+        "description": "The per-side token thresholds above which an idle side is compacted.\n\nBoth `None` \u2014 the default \u2014 compacts nothing, and a conversation configured\nso behaves exactly as one that never heard of idle compaction.",
+        "properties": {
+          "agent_above_tokens": {
+            "description": "Compact the agent side's conversation when its context is above this many tokens.",
+            "format": "uint64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "supervisor_above_tokens": {
+            "description": "Compact each harness-backed supervisor/judge side's conversation above this many tokens.",
+            "format": "uint64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "JudgeKind": {
         "description": "The kind of judgement requested.",
         "oneOf": [
@@ -3655,6 +3680,18 @@
           "$ref": "#/$defs/EvalConfig"
         },
         "type": "array"
+      },
+      "idle_compact": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/IdleCompact"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Compact a side's conversation while it is idle, once it is larger than\nthat side's threshold (`agent_above_tokens`, `supervisor_above_tokens`;\neach a positive token count). Absent \u2014 the default \u2014 compacts nothing.\nonejudge never compacts on its own: `onejudge compact` and a host calling\n`Plan::idle_compaction` between turns do (`docs/idle-compact.md`)."
       },
       "provider": {
         "$ref": "#/$defs/ProviderConfig",

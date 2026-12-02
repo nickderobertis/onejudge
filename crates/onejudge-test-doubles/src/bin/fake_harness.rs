@@ -51,6 +51,13 @@
 //! appends `{"side":"worker"|"judge","prompt":…}` to, so a journey asserts what a
 //! party was handed — and that a party was never invoked at all.
 //!
+//! `ONEJUDGE_FAKE_HARNESS_FILE_CONVERSATIONS=1` files each claude-code turn where
+//! Claude Code files its conversations, under a token of its own, so `oneharness
+//! session context` reads a size (`ONEJUDGE_FAKE_HARNESS_CONTEXT_TOKENS`) and
+//! `oneharness compact` forks it through `/compact` — refused or held open on
+//! `ONEJUDGE_FAKE_HARNESS_COMPACT`, and logged to
+//! `ONEJUDGE_FAKE_HARNESS_CONVERSATION_LOG`; see `support/conversation.rs`.
+//!
 //! `ONEJUDGE_FAKE_HARNESS_QUOTA=1` makes a configured candidate emit a refusal
 //! message and then report a quota failure, so a real fallback chain is observable.
 //!
@@ -140,6 +147,10 @@ mod coverage;
 
 use coverage::{detached_profile, publish_profile};
 
+/// Filed conversations, their context sizes and `/compact`; see its module docs.
+#[path = "support/conversation.rs"]
+mod conversation;
+
 /// The shared `codex app-server --listen` a controlled Codex turn runs on.
 #[cfg(unix)]
 #[path = "support/codex_app_server.rs"]
@@ -182,6 +193,11 @@ fn main() {
     {
         codex_app_server::run(&args, WAIT_LIMIT);
     }
+    // `claude -p /compact --resume <token> --fork-session …`: the compaction
+    // `oneharness compact` drives, which is no turn and carries no markers.
+    if conversation::is_compaction(&args) {
+        std::process::exit(conversation::compact(&args, emit));
+    }
     let (prompt, stdin) = steering(&args);
     if let Some(path) = marker(&prompt, "record-harness") {
         record_invocation(&path, &args, &stdin, system_file(&args).as_deref());
@@ -203,6 +219,16 @@ fn main() {
     let stream = matches!(invoked, Invocation::ClaudeCode { stream: true });
     let opencode = matches!(invoked, Invocation::OpenCode);
     let codex = matches!(invoked, Invocation::Codex);
+    // Only a claude-code turn is filed: that is the store `session context` and
+    // `/compact` read.
+    let filed = if matches!(invoked, Invocation::ClaudeCode { .. }) {
+        conversation::Conversation::open(&args).unwrap_or_else(|e| fail(&e))
+    } else {
+        None
+    };
+    let session_id = filed
+        .as_ref()
+        .map_or("fake-harness-session", |filed| filed.token.as_str());
 
     if std::env::var_os("ONEJUDGE_FAKE_HARNESS_QUOTA").is_some() {
         if stream {
@@ -343,9 +369,10 @@ fn main() {
         if let Some(replacement) = hold(&spec, controlled, log.as_deref()) {
             // The aborted turn ends first — oneharness writes the replacement
             // prompt only once it sees this — and then the replacement turn runs.
-            emit(
-                r#"{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"fake-harness-session"}"#,
-            );
+            emit(&format!(
+                r#"{{"type":"result","subtype":"success","is_error":false,"result":"","session_id":{}}}"#,
+                json_string(session_id)
+            ));
             let Some(next) = replacement.recv_timeout(WAIT_LIMIT).ok() else {
                 // The redirect was taken back: nothing replaces the turn.
                 return;
@@ -364,9 +391,15 @@ fn main() {
         }
     }
 
+    if let Some(filed) = &filed {
+        filed
+            .file_turn(party, &handed(&args, &stdin), &reply)
+            .unwrap_or_else(|e| fail(&e));
+    }
     let terminal = format!(
-        r#"{{"type":"result","subtype":"success","is_error":false,"result":{},"session_id":"fake-harness-session"}}"#,
-        json_string(&reply)
+        r#"{{"type":"result","subtype":"success","is_error":false,"result":{},"session_id":{}}}"#,
+        json_string(&reply),
+        json_string(session_id)
     );
     emit(&terminal);
 

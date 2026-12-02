@@ -225,6 +225,12 @@ impl Spawner {
         self.hook = Some(hook);
     }
 
+    /// The installed hook, for a caller that spawns on this provider's behalf.
+    #[cfg(feature = "cli")]
+    pub(crate) fn hook(&self) -> Option<SharedSpawnHook> {
+        self.hook.clone()
+    }
+
     /// The processes spawned since the last [`Spawner::reset`].
     pub(crate) fn records(&self) -> Vec<SpawnedProcess> {
         self.records.borrow().clone()
