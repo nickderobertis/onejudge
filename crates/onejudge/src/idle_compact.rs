@@ -343,16 +343,17 @@ enum Fault {
 
 impl HarnessSide {
     fn compact(&self, target: &Target, cancel: &AtomicBool) -> Ending {
-        let configs =
-            match crate::oneharness::side_configs(&self.configs, &self.cwd) {
-                Ok(configs) => configs,
-                Err(e) => return Ending::of(
+        let configs = match crate::oneharness::side_configs(&self.configs, &self.cwd) {
+            Ok(configs) => configs,
+            Err(e) => {
+                return Ending::of(
                     CompactionStatus::Unread,
                     format!(
                         "the config list this side's turns run under could not be resolved: {e}"
                     ),
-                ),
-            };
+                )
+            }
+        };
         let context = match self.read_context(target, &configs, cancel) {
             Ok(context) => context,
             Err(Fault::Cancelled) => {

@@ -174,7 +174,10 @@ fn hold(gate: &Path) {
     let published = std::fs::write(&staging, std::process::id().to_string())
         .and_then(|()| std::fs::rename(&staging, gate));
     if let Err(err) = published {
-        eprintln!("fake-harness: cannot publish the gate {}: {err}", gate.display());
+        eprintln!(
+            "fake-harness: cannot publish the gate {}: {err}",
+            gate.display()
+        );
         return;
     }
     let release = PathBuf::from(format!("{}.release", gate.display()));
@@ -274,8 +277,8 @@ fn append_lines(path: &Path, lines: &[Value]) -> Result<(), String> {
 
 /// Append one line to `ONEJUDGE_FAKE_HARNESS_CONVERSATION_LOG`, when named.
 fn log(line: &Value) {
-    let Some(path) = std::env::var_os("ONEJUDGE_FAKE_HARNESS_CONVERSATION_LOG")
-        .filter(|path| !path.is_empty())
+    let Some(path) =
+        std::env::var_os("ONEJUDGE_FAKE_HARNESS_CONVERSATION_LOG").filter(|path| !path.is_empty())
     else {
         return;
     };

@@ -95,7 +95,9 @@
 //!   to answer unless the read-only tool allowlist is exactly today's, so a run
 //!   naming artifacts cannot have widened it. `[[artifact-supervisor-turns:N]]`
 //!   makes the supervisor continue until it has been asked `N` times (default 1),
-//!   so a journey gets more than one judge-side turn to compare.
+//!   so a journey gets more than one judge-side turn to compare. Under
+//!   `ONEJUDGE_FAKE_HARNESS_WHO` the asks are counted per `who`, so each judge of
+//!   a panel sharing one persona counts its own.
 //! * `[[record-harness:PATH]]` — append one JSON line per invocation to `PATH`:
 //!   `{"argv": [...], "stdin": "..."}`, exactly what oneharness spawned this
 //!   harness with, plus `"system_file": "..."` — the contents of the file
@@ -734,11 +736,7 @@ fn artifact_evaluator_reply(prompt: &str, args: &[String]) -> Option<String> {
                 ))
             })
         });
-        let asked = std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .split("=== end of prompt ===")
-            .filter(|recorded| recorded.contains("completion supervisor"))
-            .count();
+        let asked = supervisor_asks(&log);
         return Some(if asked < wanted {
             r#"{"completion":false,"message":"keep going","reason":"not yet"}"#.into()
         } else {
@@ -752,6 +750,37 @@ fn artifact_evaluator_reply(prompt: &str, args: &[String]) -> Option<String> {
     } else {
         r#"{"value":true,"reason":"artifacts named"}"#.into()
     })
+}
+
+/// How many times the supervisor answering this turn has been asked, this one
+/// included. Under `ONEJUDGE_FAKE_HARNESS_WHO` each judge counts its own asks in
+/// a sidecar of `log`, because the judges of a panel run at the same time over
+/// one persona: counted across the shared log, which of them has seen the other's
+/// ask is a race, and so is the round the panel completes in.
+fn supervisor_asks(log: &str) -> usize {
+    if let Some(who) = std::env::var("ONEJUDGE_FAKE_HARNESS_WHO")
+        .ok()
+        .filter(|who| !who.is_empty())
+    {
+        let tally = format!("{log}.asked-by-{who}");
+        let appended = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&tally)
+            .and_then(|mut file| writeln!(file, "asked"));
+        if let Err(e) = appended {
+            fail(&format!("cannot count asks in {tally}: {e}"));
+        }
+        return std::fs::read_to_string(&tally)
+            .unwrap_or_default()
+            .lines()
+            .count();
+    }
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .split("=== end of prompt ===")
+        .filter(|recorded| recorded.contains("completion supervisor"))
+        .count()
 }
 
 fn exact_read_only_tools(args: &[String]) -> bool {
