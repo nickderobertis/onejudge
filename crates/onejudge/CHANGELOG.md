@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.24.1...onejudge-v0.25.0) - 2026-12-02
+
+### Added
+
+- *(engine)* [**breaking**] compact either side of an idle conversation above a per-side token threshold ([#268](https://github.com/nickderobertis/onejudge/pull/268))
+
 ## [0.24.1](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.24.0...onejudge-v0.24.1) - 2026-11-30
 
 ### Fixed
