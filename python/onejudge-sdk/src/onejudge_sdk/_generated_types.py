@@ -54,6 +54,11 @@ class UserConfig(TypedDict, total=False):
     artifacts: Sequence[str]
 
 
+class IdleCompact(TypedDict, total=False):
+    agent_above_tokens: Optional[int]
+    supervisor_above_tokens: Optional[int]
+
+
 class _EvalConfigRequired(TypedDict):
     criterion: str
 
@@ -243,6 +248,7 @@ class RunConfig(TypedDict, total=False):
     user: Optional[UserConfig]
     session: Optional[str]
     agent_session: Optional[str]
+    idle_compact: Optional[IdleCompact]
     evals: Sequence[EvalConfig]
     assessment: Optional[str]
 

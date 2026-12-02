@@ -172,6 +172,12 @@ to publish tool events on stdout as they occur, ahead of that same report
   `agent.note@1`, whose `agent.` prefix is the message-bus namespace rather than
   the worker party); a client in another language validates against
   [`schemas/note.json`](schemas/note.json). See [docs/notes.md](docs/notes.md).
+- **`IdleCompaction`** compacts either side of an **idle** conversation — the agent
+  and each harness-backed supervisor or judge — once it is over a per-side
+  threshold (`Settings::idle_compact`, the config's `idle_compact:`), through the
+  session, config list and seam its turns use. onejudge never triggers it: a host
+  calls `Plan::idle_compaction().run(..)` between turns, or runs `onejudge compact`
+  between runs. See [docs/idle-compact.md](docs/idle-compact.md).
 
 Two things it improves over the in-skilltest engine:
 

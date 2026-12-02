@@ -86,6 +86,12 @@ user:                         # one unified supervisor call decides done or supp
 
 session: onejudge             # caller-owned session name, threaded across turns
 
+# idle_compact:               # optional: compact a side while it is idle, once it is
+#   agent_above_tokens: 200000        # above its threshold — by `onejudge compact`
+#   supervisor_above_tokens: 200000   # or a host's `Plan::idle_compaction` between
+#                             # turns; onejudge never compacts on its own
+#                             # (docs/idle-compact.md)
+
 evals:                        # optional: score the finished transcript
   - criterion: "the code compiles and tests pass"
     kind: boolean

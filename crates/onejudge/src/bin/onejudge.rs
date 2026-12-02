@@ -5,8 +5,7 @@
 
 use std::process::ExitCode;
 
-use clap::Parser as _;
-use onejudge::cli::{run, Cli};
+use onejudge::cli::run_from_args;
 
 fn main() -> ExitCode {
     // First, before parsing anything: the linked core's shared Codex app-server
@@ -15,8 +14,7 @@ fn main() -> ExitCode {
     // run records that it can host one, so an idle server is stopped after its
     // linger rather than outliving the run.
     oneharness_core::io::app_server::serve_sweeper_if_requested();
-    let cli = Cli::parse();
-    match run(cli) {
+    match run_from_args(std::env::args_os()) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
             eprintln!("onejudge: {err}");

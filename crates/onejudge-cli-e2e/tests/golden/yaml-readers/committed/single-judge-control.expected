@@ -91,6 +91,7 @@ Config {
         "ctl-baseline",
     ),
     agent_session: None,
+    idle_compact: None,
     evals: [],
     assessment: None,
 }

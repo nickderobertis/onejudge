@@ -295,6 +295,12 @@ pub struct Settings {
     /// on being measured; it just no longer ends the run, and `max_turns` remains
     /// the bound, so opting out can never make a loop unbounded.
     pub settle_on_noop: bool,
+    /// The per-side token thresholds above which an idle side is compacted.
+    /// Both `None` — the default — compacts nothing and changes nothing about a
+    /// run. The engine never compacts on its own: a host calls the
+    /// [`IdleCompaction`](crate::IdleCompaction) handle built from these (the
+    /// CLI's `Plan::idle_compaction`) between turns. See `docs/idle-compact.md`.
+    pub idle_compact: crate::IdleCompact,
 }
 
 impl Default for Settings {
@@ -314,6 +320,7 @@ impl Settings {
             session_name: "onejudge".into(),
             agent_session: None,
             settle_on_noop: true,
+            idle_compact: crate::IdleCompact::default(),
         }
     }
 
@@ -345,6 +352,14 @@ impl Settings {
     #[must_use]
     pub fn with_settle_on_noop(mut self, settle: bool) -> Self {
         self.settle_on_noop = settle;
+        self
+    }
+
+    /// Hold each side to these idle-compaction thresholds (builder style); see
+    /// [`Settings::idle_compact`].
+    #[must_use]
+    pub fn with_idle_compact(mut self, idle_compact: crate::IdleCompact) -> Self {
+        self.idle_compact = idle_compact;
         self
     }
 }

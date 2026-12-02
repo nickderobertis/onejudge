@@ -202,6 +202,13 @@ and that run's agent conversation **continues**, while a new base gives the
 supervisor a fresh one. Unset (the default), every run threads exactly
 `agent_session_name(base)`.
 
+These same names are what an idle compaction reaches: `Settings.idle_compact`
+(the config's `idle_compact:`) holds each side to a token threshold, and the
+handle `Plan::idle_compaction` returns compacts a side over its own between turns,
+under exactly the session, config list and seam its turns use, so its next turn
+resumes the compacted conversation ([idle-compact.md](idle-compact.md)). It adds
+nothing to the report.
+
 **Two pairs, one per party** (v11). `control` is the worker's turn, addressed by the
 agent side's session (`agent_session` when set, else `agent_session_name(base)`);
 `supervisor_control` is the judge's decision, addressed by

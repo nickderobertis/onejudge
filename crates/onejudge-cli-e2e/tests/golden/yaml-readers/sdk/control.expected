@@ -33,6 +33,7 @@ Config {
         "Run 9",
     ),
     agent_session: None,
+    idle_compact: None,
     evals: [],
     assessment: None,
 }

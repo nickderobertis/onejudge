@@ -12,6 +12,7 @@
 //! follow from another process (the `watch` module).
 
 mod config;
+mod idle;
 mod provider;
 mod text;
 mod watch;
@@ -20,7 +21,7 @@ use std::io::{Read as _, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEnum};
 
 use crate::{Engine, JudgeKind, JudgeValue, NamedVerdict, Observation, Report, StreamEvent, Usage};
 
@@ -223,6 +224,44 @@ pub const JUDGE_ONLY_TASK: &str = "Produce the material under review.";
 /// `done_when` states one — the bar the judge side then applies.
 const JUDGE_ONLY_BAR: &str = "the original task is complete";
 
+/// Arguments for `onejudge compact`: the config and the overrides `onejudge run`
+/// reads, so the plan — and with it each side's session, config list and seam —
+/// is the one a `run` under the same flags and environment would build.
+///
+/// `compact` is registered beside the [`Command`] subcommands by
+/// [`run_from_args`] rather than as a variant of it, so the public `Command`
+/// enum an embedder matches on is unchanged.
+#[derive(Debug, Parser)]
+#[command(name = "compact", long_about = None)]
+pub struct CompactArgs {
+    /// The config file (defaults to `./onejudge.yaml` when present).
+    pub config: Option<PathBuf>,
+    /// The judge / simulated-user oneharness config file, as on `run`.
+    #[arg(long)]
+    pub judge_config: Option<String>,
+    /// The worker-side oneharness config file, as on `run`.
+    #[arg(long)]
+    pub worker_config: Option<String>,
+    /// A skill directory, as on `run`: its directory is where the agent side's
+    /// turns ran.
+    #[arg(long)]
+    pub skill: Option<PathBuf>,
+    /// The simulated user's persona, as on `run`; naming one gives the plan a
+    /// supervisor side.
+    #[arg(long)]
+    pub persona: Option<String>,
+    /// The completion condition, as on `run`.
+    #[arg(long)]
+    pub done_when: Option<String>,
+    /// The caller-owned session name the conversation was run under (default
+    /// `onejudge`): each side's session derives from it as on `run`.
+    #[arg(long)]
+    pub session: Option<String>,
+    /// Override just the provider backend kind, as on `run`.
+    #[arg(long, value_enum)]
+    pub provider: Option<ProviderKind>,
+}
+
 /// Arguments for `onejudge watch`.
 #[derive(Debug, Parser)]
 pub struct WatchArgs {
@@ -282,6 +321,83 @@ impl Format {
     }
 }
 
+/// Parse `args` (the program name first) — every [`Command`] plus `compact`
+/// ([`CompactArgs`]) — and run the command, returning the process exit code. A
+/// usage error or `--help` exits the process as clap's own parse does.
+///
+/// # Errors
+/// [`CliError`] for a bad config, an IO failure, or an engine/provider error.
+pub fn run_from_args<I, T>(args: I) -> Result<i32, CliError>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let mut command = Cli::command().subcommand(CompactArgs::command().about(
+        "Compact each side of an idle conversation that is over its `idle_compact` threshold, \
+         printing one JSON array of outcomes",
+    ));
+    let matches = command
+        .try_get_matches_from_mut(args)
+        .unwrap_or_else(|e| e.exit());
+    if let Some(("compact", sub)) = matches.subcommand() {
+        let args = CompactArgs::from_arg_matches(sub).unwrap_or_else(|e| e.exit());
+        return compact_task(args);
+    }
+    run(Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit()))
+}
+
+/// `onejudge compact`: build the plan `run` would, and compact its idle sides.
+fn compact_task(args: CompactArgs) -> Result<i32, CliError> {
+    let CompactArgs {
+        config,
+        judge_config,
+        worker_config,
+        skill,
+        persona,
+        done_when,
+        session,
+        provider,
+    } = args;
+    let mut cfg = configured(
+        config.as_ref(),
+        Overrides {
+            judge_config,
+            worker_config,
+            skill,
+            persona,
+            done_when,
+            session,
+            provider_kind: provider,
+            ..Overrides::default()
+        },
+    )?;
+    // A plan needs a task, and compacting needs none: the conversation is
+    // already there.
+    if cfg.task.as_deref().is_none_or(|t| t.trim().is_empty()) {
+        cfg.task = Some(COMPACT_TASK.into());
+    }
+    idle::compact(&cfg.into_plan()?)
+}
+
+/// The task a `compact` plan carries when the config names none; never sent.
+const COMPACT_TASK: &str = "Compact the idle conversation.";
+
+/// The config a command runs under: the file (`path`, else `./onejudge.yaml`),
+/// its `skill:` rebased onto its directory, then the `ONEJUDGE_*` environment,
+/// then `flags` — flags > env > file > defaults.
+fn configured(path: Option<&PathBuf>, flags: Overrides) -> Result<Config, CliError> {
+    let cfg_path = resolve_config_path(path);
+    let mut cfg = load_config(cfg_path.as_ref())?;
+    // A `skill:` in the config file is relative to that file's directory; a
+    // `--skill` flag (applied below) stays relative to the working directory.
+    if let Some(base) = cfg_path.as_ref().and_then(|p| p.parent()) {
+        rebase_skill(&mut cfg, base);
+    }
+    cfg.apply(Overrides::from_env(|key| std::env::var(key).ok())?);
+    cfg.apply(flags);
+    Ok(cfg)
+}
+
 /// Run the CLI to completion, returning the process exit code.
 ///
 /// # Errors
@@ -331,13 +447,6 @@ fn run_task(args: RunArgs) -> Result<i32, CliError> {
         ));
     }
 
-    let cfg_path = resolve_config_path(config.as_ref());
-    let mut cfg = load_config(cfg_path.as_ref())?;
-    // A `skill:` in the config file is relative to that file's directory; a
-    // `--skill` flag (applied below) stays relative to the working directory.
-    if let Some(base) = cfg_path.as_ref().and_then(|p| p.parent()) {
-        rebase_skill(&mut cfg, base);
-    }
     if judge_only && task.as_deref() == Some("-") && judge_input.as_deref() == Some("-") {
         return Err(CliError::Config(
             "--task - and --judge-input - both read stdin; give one of them a value".into(),
@@ -346,22 +455,23 @@ fn run_task(args: RunArgs) -> Result<i32, CliError> {
     let task = task.map(resolve_task).transpose()?;
     let judge_input = judge_input.map(resolve_judge_input).transpose()?;
 
-    // Precedence: flags > `ONEJUDGE_*` env > config file > defaults. Apply the env
-    // layer first so a flag (applied next) wins over it, and both win over the file.
-    cfg.apply(Overrides::from_env(|key| std::env::var(key).ok())?);
-    cfg.apply(Overrides {
-        judge_config,
-        worker_config,
-        skill,
-        system_prompt,
-        task,
-        persona,
-        done_when,
-        max_turns,
-        artifacts: (!artifacts.is_empty()).then_some(artifacts),
-        session,
-        provider_kind: provider,
-    });
+    // Precedence: flags > `ONEJUDGE_*` env > config file > defaults.
+    let mut cfg = configured(
+        config.as_ref(),
+        Overrides {
+            judge_config,
+            worker_config,
+            skill,
+            system_prompt,
+            task,
+            persona,
+            done_when,
+            max_turns,
+            artifacts: (!artifacts.is_empty()).then_some(artifacts),
+            session,
+            provider_kind: provider,
+        },
+    )?;
 
     // A judge-only run judges material against a bar; a task is what the
     // material answers, and is not required to name one.

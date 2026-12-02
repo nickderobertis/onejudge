@@ -49,6 +49,7 @@ Config {
         "onejudge",
     ),
     agent_session: None,
+    idle_compact: None,
     evals: [
         EvalConfig {
             criterion: "the code compiles and tests pass",

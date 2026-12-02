@@ -46,6 +46,8 @@ built — so build from source there with `cargo install`.
 onejudge run [CONFIG.yaml] [overrides]   # drive one task to completion
 onejudge run [CONFIG.yaml] --judge-only --judge-input <PATH|->
                                          # judge a document, no agent side
+onejudge compact [CONFIG.yaml] [overrides]
+                                         # compact each idle side over its threshold
 onejudge init [PATH]                     # scaffold onejudge.yaml + oneharness configs
 onejudge schema                          # print the annotated config
 onejudge --help
@@ -181,6 +183,29 @@ report's `history_id` comes from. A side's own oneharness config can set
 `history = false` to disable it; the normal `ONEHARNESS_HISTORY` environment
 override also applies. [judges.md](judges.md#sessions-and-history-names) is
 the contract.
+
+## Compacting an idle conversation
+
+`onejudge compact` compacts each side of a conversation that is over its
+`idle_compact` threshold — between two `onejudge run` invocations continued under
+one `session`, when nothing is running. It reads the config file and the overrides
+exactly as `run` does (the config path, `--session`, `--judge-config`,
+`--worker-config`, `--skill`, `--persona`, `--done-when`, `--provider`, and the
+`ONEJUDGE_*` environment), builds the same plan, and calls its idle-compaction
+handle once; it has no logic of its own. A config with no `task` is fine here.
+
+```
+onejudge run onejudge.yaml          # turns under `session`
+onejudge compact onejudge.yaml      # compact each idle side over its threshold
+onejudge run onejudge.yaml          # each side resumes its compacted conversation
+```
+
+It prints one JSON array on stdout, one outcome per configured side (`side`,
+`judge`, `session`, `threshold`, `status`, `context_tokens`,
+`context_tokens_after`, `reason`), and exits **0** when no side is `failed`,
+`unread` or `cancelled`, **1** when one is, and **2** on a usage or config error.
+Which conversation each side is, and every status, is in
+[idle-compact.md](idle-compact.md).
 
 ## Output and exit code
 
@@ -329,6 +354,7 @@ default) leaves every prompt unchanged; the read-only tool allowlist and the
 `git_status` / `git_diff` requests are the same either way.
 | `session` | the caller-owned session name threaded across turns, and the base of every party's history name |
 | `agent_session` | the session the worker's turns are threaded under instead of the one derived from `session` (blank is unset) — an earlier run's `control.session`, to continue that agent conversation while the supervisor starts fresh |
+| `idle_compact` | per-side token thresholds — `agent_above_tokens`, `supervisor_above_tokens`, each a positive count — above which `onejudge compact`, or a host's `Plan::idle_compaction`, compacts that side while it is idle ([idle-compact.md](idle-compact.md)); absent compacts nothing |
 | `evals` | optional criteria to score the finished transcript: each has a `criterion`, a `kind` (`boolean` / `numeric`), and — for numeric — a `scale: [min, max]` |
 | `assessment` | optional prompt for one free-text judgement over the finished transcript and its tool actions |
 

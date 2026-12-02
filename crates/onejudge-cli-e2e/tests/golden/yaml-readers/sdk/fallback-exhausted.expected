@@ -29,6 +29,7 @@ Config {
     user: None,
     session: None,
     agent_session: None,
+    idle_compact: None,
     evals: [],
     assessment: None,
 }

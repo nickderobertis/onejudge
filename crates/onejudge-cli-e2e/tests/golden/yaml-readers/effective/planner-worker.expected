@@ -123,6 +123,7 @@ Config {
         "planner-1791913070164-2520695-worker",
     ),
     agent_session: None,
+    idle_compact: None,
     evals: [],
     assessment: None,
 }

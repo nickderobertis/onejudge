@@ -142,6 +142,30 @@ pub(crate) fn evaluator_posture(
     posture::resolve(&configs, worktree)
 }
 
+/// The config list a worker turn names before history is layered under it.
+fn worker_configs(worker_config: Option<&Path>) -> Vec<PathBuf> {
+    worker_config
+        .iter()
+        .map(|config| config.to_path_buf())
+        .collect()
+}
+
+/// The whole config list a side's turns run under in `cwd` — the worker list or
+/// an evaluator call's list, with history layered beneath it — resolved by the
+/// same functions those turns resolve it with, so an idle compaction reaches the
+/// conversation under the configuration that made it.
+pub(crate) fn side_configs(
+    configs: &crate::idle_compact::SideConfigs,
+    cwd: &Path,
+) -> Result<Vec<PathBuf>> {
+    use crate::idle_compact::SideConfigs;
+    let side = match configs {
+        SideConfigs::Worker(worker) => worker_configs(worker.as_deref()),
+        SideConfigs::Evaluator(judge) => posture::evaluator_configs(judge.as_deref(), cwd)?,
+    };
+    posture::history_configs(&side, cwd)
+}
+
 /// A borrowed live-history callback shared by the two invocation paths.
 type HistorySink<'a> =
     &'a mut (dyn FnMut(&oneharness_core::io::run::RunBegun) -> ControlFlow<()> + 'a);
@@ -265,7 +289,7 @@ const TEARDOWN_POLL: Duration = Duration::from_millis(10);
 /// On Windows there is no rung 2 and none is needed: oneharness puts each harness
 /// tree in a Job Object with `KILL_ON_JOB_CLOSE`, so rung 3 already ends the
 /// descendants.
-fn terminate(child: &mut std::process::Child) {
+pub(crate) fn terminate(child: &mut std::process::Child) {
     if exited_within(child, PIPE_CLOSE_GRACE) {
         return;
     }
@@ -612,8 +636,34 @@ impl OneharnessProvider {
     /// oneharness's discovery — when no worker config was given.
     fn pinned(&self, spec: TurnSpec) -> TurnSpec {
         TurnSpec {
-            config: self.worker_config.iter().cloned().collect(),
+            config: worker_configs(self.worker_config.as_deref()),
             ..spec
+        }
+    }
+
+    /// What `side`'s turns of this provider run under, for compacting that
+    /// side's conversation while it is idle: the seam its turns take, the source
+    /// of the config list they name, and the directory they run in.
+    #[cfg(feature = "cli")]
+    pub(crate) fn idle_side(
+        &self,
+        side: crate::idle_compact::CompactionSide,
+        cwd: PathBuf,
+    ) -> crate::idle_compact::HarnessSide {
+        use crate::idle_compact::{CompactionSide, HarnessSide, Seam, SideConfigs};
+        HarnessSide {
+            seam: match &self.execution {
+                Execution::Library => Seam::Library,
+                Execution::Process(bin) => Seam::Process {
+                    bin: bin.clone(),
+                    hook: self.spawner.hook(),
+                },
+            },
+            configs: match side {
+                CompactionSide::Agent => SideConfigs::Worker(self.worker_config.clone()),
+                CompactionSide::Supervisor => SideConfigs::Evaluator(self.judge_config.clone()),
+            },
+            cwd,
         }
     }
 
