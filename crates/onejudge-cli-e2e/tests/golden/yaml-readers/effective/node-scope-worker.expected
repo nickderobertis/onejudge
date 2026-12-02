@@ -49,6 +49,7 @@ Config {
         "node-scope-1791914008595-3778956-worker",
     ),
     agent_session: None,
+    idle_compact: None,
     evals: [],
     assessment: None,
 }

@@ -93,6 +93,7 @@ Config {
         "baseline",
     ),
     agent_session: None,
+    idle_compact: None,
     evals: [
         EvalConfig {
             criterion: "echo",

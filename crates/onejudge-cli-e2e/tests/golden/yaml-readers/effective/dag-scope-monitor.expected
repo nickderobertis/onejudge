@@ -97,6 +97,7 @@ Config {
         "dag-scope-1791915833929-1134731-monitor",
     ),
     agent_session: None,
+    idle_compact: None,
     evals: [],
     assessment: None,
 }
