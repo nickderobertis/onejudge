@@ -204,6 +204,9 @@ It prints one JSON array on stdout, one outcome per configured side (`side`,
 `judge`, `session`, `threshold`, `status`, `context_tokens`,
 `context_tokens_after`, `reason`), and exits **0** when no side is `failed`,
 `unread` or `cancelled`, **1** when one is, and **2** on a usage or config error.
+A side run through a named `oneharness` binary (its provider's `bin`) needs
+oneharness **0.32.6+**, the first release with both `session context` and
+`compact`; an older one reports that side `unread`.
 Which conversation each side is, and every status, is in
 [idle-compact.md](idle-compact.md).
 

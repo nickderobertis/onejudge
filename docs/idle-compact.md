@@ -84,6 +84,14 @@ provider spawns `oneharness` (a `bin` is named, or a spawn hook is installed),
 `<bin> session context` and `<bin> compact`, each process offered to the plan's
 [spawn hook](spawn-hook.md) as `session-context` / `compact`.
 
+A side run through a named `oneharness` binary needs **oneharness 0.32.6+**: the
+first release whose CLI has `session context` (added in
+[0.32.6](https://github.com/nickderobertis/oneharness/releases/tag/v0.32.6))
+alongside `compact` (added in
+[0.27.0](https://github.com/nickderobertis/oneharness/releases/tag/v0.27.0)), both
+answering the JSON onejudge parses. An older binary has
+no `session context`, so every side it runs reports `unread`.
+
 A set `cancel` ends the verb in flight — through oneharness's cancel token in
 process, through the same termination a spawned turn gets otherwise — and that
 side reports `cancelled`; every side not yet started reports `cancelled` with a
