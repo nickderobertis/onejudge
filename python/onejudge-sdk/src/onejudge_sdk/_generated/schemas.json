@@ -3744,6 +3744,137 @@
     "title": "Config",
     "type": "object"
   },
+  "side_compaction": {
+    "$defs": {
+      "CompactionSide": {
+        "description": "Which side of the conversation a [`SideCompaction`] is about.",
+        "oneOf": [
+          {
+            "const": "agent",
+            "description": "The worker under evaluation.",
+            "type": "string"
+          },
+          {
+            "const": "supervisor",
+            "description": "A supervisor / judge side \u2014 one per harness-backed judge of a panel.",
+            "type": "string"
+          }
+        ]
+      },
+      "CompactionStatus": {
+        "description": "How one side's idle compaction ended.",
+        "oneOf": [
+          {
+            "const": "compacted",
+            "description": "The side was over its threshold and oneharness compacted it; its session\nname now continues the compacted fork.",
+            "type": "string"
+          },
+          {
+            "const": "under-threshold",
+            "description": "The side's context was at or under its threshold; nothing was compacted.",
+            "type": "string"
+          },
+          {
+            "const": "unknown-size",
+            "description": "The conversation is resumable but its size could not be read; it is\nnever compacted blind.",
+            "type": "string"
+          },
+          {
+            "const": "unread",
+            "description": "The conversation could not be read at all (no record, not resumable, an\nunreadable answer, or a refused `session context`).",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The compaction ran and did not complete; the conversation is untouched.",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "The caller cancelled; the conversation is untouched.",
+            "type": "string"
+          },
+          {
+            "const": "skipped",
+            "description": "The side has no oneharness session to compact (a `command` or `llmlint`\nprovider, or a plan with no supervisor side).",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "What [`IdleCompaction::run`] did to one side.",
+    "properties": {
+      "context_tokens": {
+        "description": "The size `session context` read, when one was read.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "context_tokens_after": {
+        "description": "The compaction's after-count, when a compaction completed and reported one.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "judge": {
+        "description": "The judge's label, for a supervisor side inside a panel of more than one judge.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reason": {
+        "description": "Why, for every status except `compacted` and `under-threshold`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session": {
+        "description": "The oneharness session name compacted; `None` only when `skipped`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "side": {
+        "$ref": "#/$defs/CompactionSide",
+        "description": "Which side."
+      },
+      "status": {
+        "$ref": "#/$defs/CompactionStatus",
+        "description": "How it ended."
+      },
+      "threshold": {
+        "description": "The threshold the side was held to; `None` for a `skipped` side.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "side",
+      "judge",
+      "session",
+      "threshold",
+      "status",
+      "context_tokens",
+      "context_tokens_after",
+      "reason"
+    ],
+    "title": "SideCompaction",
+    "type": "object"
+  },
   "stream_event": {
     "$defs": {
       "ToolEvent": {

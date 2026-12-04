@@ -38,6 +38,39 @@ def _block() -> int:
     return 0
 
 
+def _outcomes(mode: str) -> object:
+    """`onejudge compact` stdout: a valid exit-1 array, or one edit away from it."""
+    outcomes: list[dict[str, object]] = [
+        {
+            "side": "agent",
+            "judge": None,
+            "session": "fixture-skill",
+            "threshold": 500,
+            "status": "unread",
+            "context_tokens": None,
+            "context_tokens_after": None,
+            "reason": "no record",
+        },
+        {
+            "side": "supervisor",
+            "judge": None,
+            "session": None,
+            "threshold": None,
+            "status": "skipped",
+            "context_tokens": None,
+            "context_tokens_after": None,
+            "reason": "a `command` provider keeps no oneharness session",
+        },
+    ]
+    if mode == "compaction-bad-status":
+        outcomes[1]["status"] = "sideways"
+    elif mode == "compaction-missing-field":
+        del outcomes[0]["side"]
+    elif mode == "compaction-object":
+        return {"outcomes": outcomes}
+    return outcomes
+
+
 def main() -> int:
     """Select one deterministic boundary failure."""
     mode = os.environ["ONEJUDGE_SDK_FIXTURE_MODE"]
@@ -74,6 +107,12 @@ def main() -> int:
             {"type": "result", "report": _report(task)},
         )
         return 0
+    if mode == "compaction-garbage":
+        sys.stdout.write("[{not json")
+        return 0
+    if mode.startswith("compaction-"):
+        sys.stdout.write(json.dumps(_outcomes(mode)))
+        return 1 if mode == "compaction-valid" else 0
     if mode == "invalid-json":
         if task != "fixture task":
             return 4

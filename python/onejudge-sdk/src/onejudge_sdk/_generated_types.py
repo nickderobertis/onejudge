@@ -23,6 +23,16 @@ ProviderErrorKind = Literal[
     "protocol",
     "other",
 ]
+CompactionSide = Literal["agent", "supervisor"]
+CompactionStatus = Literal[
+    "compacted",
+    "under-threshold",
+    "unknown-size",
+    "unread",
+    "failed",
+    "cancelled",
+    "skipped",
+]
 
 
 class ProviderConfig(TypedDict, total=False):
@@ -294,3 +304,14 @@ class FailureReport(_FailureReportRequired, total=False):
     telemetry: Optional[Telemetry]
     processes: Sequence[SpawnedProcess]
     judge_decisions: Sequence[JudgedTurn]
+
+
+class SideCompaction(TypedDict):
+    side: CompactionSide
+    judge: Optional[str]
+    session: Optional[str]
+    threshold: Optional[int]
+    status: CompactionStatus
+    context_tokens: Optional[int]
+    context_tokens_after: Optional[int]
+    reason: Optional[str]

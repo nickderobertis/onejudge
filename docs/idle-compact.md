@@ -40,6 +40,9 @@ when *it* knows the conversation is idle:
 - **A command-line user** runs `onejudge compact` between two `onejudge run`
   invocations of a conversation continued under one `session` (see
   [cli.md](cli.md#compacting-an-idle-conversation)).
+- **A Python host** awaits `OneJudge.compact(config)`, which runs that verb and
+  returns each side's outcome validated against the generated `side_compaction`
+  schema (`python/onejudge-sdk/README.md`).
 
 **Call `run` only while no turn is open on the conversation.** A compaction forks
 the conversation and rebinds its session name to the fork; a turn in flight would

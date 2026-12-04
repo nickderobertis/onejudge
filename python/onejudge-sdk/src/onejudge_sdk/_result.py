@@ -10,6 +10,7 @@ from ._generated_types import (
     ControlAddress,
     NamedVerdict,
     RunReport,
+    SideCompaction,
     SpawnedProcess,
     Telemetry,
     Usage,
@@ -73,3 +74,22 @@ class RunResult:
     def agent_turns(self) -> int:
         """Alias assistant turns using ai-orchestrator terminology."""
         return self.assistant_turns
+
+
+@dataclass(frozen=True)
+class CompactResult:
+    """What ``onejudge compact`` did to each side of an idle conversation.
+
+    ``outcomes`` holds one validated outcome per configured side, in the order
+    onejudge reports them: the agent side, then each supervisor side in panel
+    list order.
+    """
+
+    exit_code: int
+    stderr: str
+    outcomes: Sequence[SideCompaction]
+
+    @property
+    def succeeded(self) -> bool:
+        """Whether no side ended ``failed``, ``unread`` or ``cancelled`` (exit 0)."""
+        return self.exit_code == 0
