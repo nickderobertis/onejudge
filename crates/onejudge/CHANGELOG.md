@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.1](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.25.0...onejudge-v0.25.1) - 2026-12-04
+
+### Fixed
+
+- *(engine)* keep a redirected turn's tool events in one coordinate system so several redirects never panic ([#276](https://github.com/nickderobertis/onejudge/pull/276))
+
 ## [0.25.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.24.1...onejudge-v0.25.0) - 2026-12-02
 
 ### Added
