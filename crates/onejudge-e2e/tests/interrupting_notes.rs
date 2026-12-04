@@ -228,6 +228,148 @@ fn a_worker_note_interrupts_the_workers_live_turn_and_the_judge_decides_with_it(
 }
 
 #[test]
+fn a_worker_turn_redirected_three_times_keeps_every_tool_event_once_and_is_judged() {
+    // #250: one call redirected again and again, with tool events observed between
+    // the redirects. The first turn observes four events, so the second redirect's
+    // cumulative count (five) is past the two events the first drain left — the
+    // crossed bound that panicked the rebuild after the work was done.
+    let _store = use_private_session_store("note-int-thrice");
+    let dir = harness_project("note-int-thrice");
+    let holds: Vec<_> = (0..3)
+        .map(|k| hold_marker(&format!("note-int-thrice-{k}")))
+        .collect();
+    let worker_log = scratch_path("note-int-thrice.worker.log");
+    let judge_log = scratch_path("note-int-thrice.judge.log");
+    let notes_sent = ["first note", "second note", "third note"];
+    let (notes, inbox) = Notes::channel();
+
+    let sending = std::thread::spawn({
+        let holds = holds.clone();
+        move || {
+            holds
+                .iter()
+                .zip(notes_sent)
+                .map(|(held, text)| {
+                    await_path(held, "the worker's held turn never opened");
+                    notes.send(Note::to(Addressee::Worker, text))
+                })
+                .collect::<Vec<_>>()
+        }
+    });
+
+    let provider = provider(&dir, true);
+    let engine = Engine::new(
+        &provider,
+        Settings::new().with_session_name("note-int-thrice"),
+    )
+    .with_notes(inbox);
+    let outcome = engine
+        .run_streaming(
+            &Conversation::multi_turn(
+                Skill::new(
+                    "demo",
+                    dir.to_str().unwrap(),
+                    format!(
+                        "[[say:reading]][[event:e0]][[event:e1]][[event:e2]][[event:e3]]\
+                         [[worker-dwell:{HOLD_MS}:{}]]\
+                         [[redirect-event:1:e4]][[redirect-dwell:1:{HOLD_MS}:{}]]\
+                         [[redirect-event:2:e5]][[redirect-dwell:2:{HOLD_MS}:{}]]\
+                         [[redirect-event:3:e6]]\
+                         [[worker-log:{}]][[reply:all three notes handled]]",
+                        holds[0].display(),
+                        holds[1].display(),
+                        holds[2].display(),
+                        worker_log.display()
+                    ),
+                ),
+                "make the change",
+                SimulatedUser::new(format!(
+                    "A reviewer. [[judge-log:{}]][[evaluate]]",
+                    judge_log.display()
+                ))
+                .done_when("the change is made")
+                // Each interrupted turn is a turn of its own, so the cap leaves room
+                // for the four this call holds and the supervisor after them.
+                .max_turns(6),
+            ),
+            &mut |_| std::ops::ControlFlow::Continue(()),
+        )
+        .expect("a turn redirected three times is an ordinary run");
+
+    assert_eq!(
+        sending.join().unwrap(),
+        vec![
+            Ok(Accepted::Interrupted {
+                party: Party::Worker
+            });
+            3
+        ],
+        "every note redirected the live turn"
+    );
+    let logged = log(&worker_log);
+    assert_eq!(
+        logged.iter().filter(|l| **l == Logged::Aborted).count(),
+        3,
+        "{logged:?}"
+    );
+    assert!(!logged.contains(&Logged::Finished), "{logged:?}");
+
+    // One assistant turn per redirect, then the reply; each note is the user turn
+    // its replacement opened with; and the events are split where each redirect
+    // landed — every one exactly once, in order.
+    let messages = &outcome.transcript.messages;
+    let shape: Vec<(Role, Vec<String>)> = messages
+        .iter()
+        .map(|m| {
+            (
+                m.role,
+                m.events
+                    .iter()
+                    .map(|e| {
+                        e.input
+                            .as_ref()
+                            .and_then(|input| input["command"].as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let commands = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        shape[..8],
+        [
+            (Role::User, vec![]),
+            (Role::Assistant, commands(&["e0", "e1", "e2", "e3"])),
+            (Role::User, vec![]),
+            (Role::Assistant, commands(&["e4"])),
+            (Role::User, vec![]),
+            (Role::Assistant, commands(&["e5"])),
+            (Role::User, vec![]),
+            (Role::Assistant, commands(&["e6"])),
+        ],
+        "{messages:#?}"
+    );
+    assert_eq!(messages[1].content, "reading");
+    for (k, text) in notes_sent.iter().enumerate() {
+        assert!(messages[2 + 2 * k].content.contains(text), "{messages:#?}");
+    }
+    assert_eq!(messages[7].content, "all three notes handled");
+
+    // …and the supervisor's verdict is delivered, as for a turn redirected once.
+    assert!(!outcome.stopped_early, "{outcome:?}");
+    assert_eq!(
+        outcome.completion_reason.as_deref(),
+        Some("evaluated"),
+        "{outcome:?}"
+    );
+    assert!(outcome.settled_reason.is_none(), "{outcome:?}");
+    assert_eq!(prompts(&log(&judge_log)).len(), 1);
+    assert_eq!(engine.delivered_notes().len(), 3);
+}
+
+#[test]
 fn a_supervisor_note_redirects_the_judges_live_turn_and_its_decision_carries_the_criterion() {
     let _store = use_private_session_store("note-int-judge");
     let dir = harness_project("note-int-judge");

@@ -128,6 +128,14 @@
 //!   replacement turn with a `completion:false` decision that names the first
 //!   numbered criterion (`1. …`) the replacement prompt carried — so a decision
 //!   taken *on* the correction is distinguishable from one taken without it.
+//! * `[[redirect-event:K:CMD]]` (worker turns, streamed) — on the `K`th
+//!   replacement turn (1-based), emit one `Bash` tool call for `CMD` before
+//!   anything else. Repeatable.
+//! * `[[redirect-dwell:K:MS:PATH]]` (worker turns) — after the `K`th replacement
+//!   turn's events, hold it as `[[worker-dwell:…]]` holds the first, so a further
+//!   interrupt opens replacement turn `K+1` in the same run. Together with
+//!   `[[redirect-event:…]]` it scripts one call redirected any number of times,
+//!   with tool events observed between the redirects.
 //! * `[[linger-after-result:MS:PATH]]` — on a worker turn, after the final
 //!   `result`, touch `PATH` and stay alive for `MS` milliseconds or until
 //!   `PATH.release` exists: a run whose turn has ended and whose control socket is
@@ -368,7 +376,9 @@ fn main() {
         .windows(2)
         .any(|w| w[0] == "--input-format" && w[1] == "stream-json");
     if let Some(spec) = marker(&prompt, &format!("{party}-dwell")) {
-        if let Some(replacement) = hold(&spec, controlled, log.as_deref()) {
+        let mut aborted = hold(&spec, controlled, log.as_deref());
+        let mut replaced = 0;
+        while let Some(replacement) = aborted.take() {
             // The aborted turn ends first — oneharness writes the replacement
             // prompt only once it sees this — and then the replacement turn runs.
             emit(&format!(
@@ -379,6 +389,7 @@ fn main() {
                 // The redirect was taken back: nothing replaces the turn.
                 return;
             };
+            replaced += 1;
             // `lines()` drops the newline the frame was written with.
             check_control_frame(&format!("{next}\n"));
             let text = frame_text(&next);
@@ -390,6 +401,27 @@ fn main() {
             } else {
                 marker(&prompt, "redirect-reply").unwrap_or(reply)
             };
+            if evaluator {
+                break;
+            }
+            let step = |name: &str| -> Vec<String> {
+                let prefix = format!("{replaced}:");
+                markers(&prompt, name)
+                    .into_iter()
+                    .filter_map(|m| m.strip_prefix(&prefix).map(String::from))
+                    .collect()
+            };
+            if stream {
+                for (call, command) in step("redirect-event").iter().enumerate() {
+                    emit(&format!(
+                        r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"r{replaced}t{call}","name":"Bash","input":{{"command":{}}}}}]}}}}"#,
+                        json_string(command)
+                    ));
+                }
+            }
+            if let Some(spec) = step("redirect-dwell").first() {
+                aborted = hold_on(spec, Some(replacement), log.as_deref());
+            }
         }
     }
 
@@ -456,8 +488,7 @@ fn hold(
     controlled: bool,
     log: Option<&str>,
 ) -> Option<std::sync::mpsc::Receiver<String>> {
-    let (millis, path) = dwell_spec(spec);
-    if path.exists() {
+    if dwell_spec(spec).1.exists() {
         return None;
     }
     // The rest of a controlled turn's stdin — oneharness's interrupt frame and
@@ -475,6 +506,20 @@ fn hold(
         });
         receive
     });
+    hold_on(spec, lines, log)
+}
+
+/// Hold the turn open reading `lines`, the controlled turn's stdin (already being
+/// read when a replacement turn holds again); see [`hold`].
+fn hold_on(
+    spec: &str,
+    lines: Option<std::sync::mpsc::Receiver<String>>,
+    log: Option<&str>,
+) -> Option<std::sync::mpsc::Receiver<String>> {
+    let (millis, path) = dwell_spec(spec);
+    if path.exists() {
+        return None;
+    }
     touch(&path);
     let deadline = Instant::now() + Duration::from_millis(millis);
     let release = release_of(&path);
