@@ -579,17 +579,25 @@ fn unparseable(problem: &str, answer: &str) -> String {
 /// reply closes the run of turns with the events that came after. A buffered turn
 /// observes nothing while it runs, so its interrupted turns carry nothing of their
 /// own and every event stays with the reply.
+///
+/// Every redirect's count is cumulative over the whole call, so it is clamped in
+/// that coordinate system — between what earlier turns already took and the
+/// call's total — and only the difference is taken from what remains. However
+/// the counts run (past the total, repeated, zero, or lower than an earlier one),
+/// each event lands in exactly one turn, in order.
 fn push_redirected(
     transcript: &mut Transcript,
     redirects: &[Redirect],
     message: String,
-    mut events: Vec<ToolEvent>,
+    events: Vec<ToolEvent>,
 ) {
+    let total = events.len();
+    let mut events = events.into_iter();
     let mut tools = 0;
     let mut texts = 0;
     for redirect in redirects {
-        let upto = redirect.at.tools.clamp(tools, events.len());
-        let interrupted: Vec<ToolEvent> = events.drain(..upto - tools).collect();
+        let upto = redirect.at.tools.clamp(tools, total);
+        let interrupted: Vec<ToolEvent> = events.by_ref().take(upto - tools).collect();
         tools = upto;
         let said = redirect
             .at
@@ -601,7 +609,7 @@ fn push_redirected(
         transcript.push(Message::assistant(said).with_events(interrupted));
         transcript.push(Message::user(redirect.input.clone()));
     }
-    transcript.push(Message::assistant(message).with_events(events));
+    transcript.push(Message::assistant(message).with_events(events.collect()));
 }
 
 /// Close a note channel no conversation ever read, so a note sent to it is refused
@@ -2226,6 +2234,92 @@ mod tests {
         );
         assert!(transcript.messages[1].events.is_empty());
         assert_eq!(transcript.messages[3].events.len(), 1);
+    }
+
+    /// The tool events of each assistant message `push_redirected` wrote for one
+    /// call of `total` events redirected at `offsets` (each a cumulative count, as
+    /// the watch records it).
+    fn split_at(offsets: &[usize], total: usize) -> Vec<Vec<usize>> {
+        use crate::interrupt::Observed;
+        use crate::note::Addressee;
+        let redirects: Vec<Redirect> = offsets
+            .iter()
+            .map(|&tools| Redirect {
+                note: Note::to(Addressee::Worker, "note"),
+                input: "note".into(),
+                held: None,
+                at: Observed {
+                    tools,
+                    texts: Vec::new(),
+                },
+            })
+            .collect();
+        let events = (0..total)
+            .map(|index| ToolEvent {
+                kind: "tool_call".into(),
+                name: Some("bash".into()),
+                input: None,
+                output: None,
+                index,
+                tool_call_id: None,
+            })
+            .collect();
+        let mut transcript = Transcript::from_input("task");
+        push_redirected(&mut transcript, &redirects, "done".into(), events);
+        assert_eq!(
+            transcript.messages.len(),
+            2 + 2 * offsets.len(),
+            "one interrupted turn and its note per redirect, then the reply"
+        );
+        assert_eq!(transcript.messages.last().unwrap().content, "done");
+        transcript
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .map(|m| m.events.iter().map(|e| e.index).collect())
+            .collect()
+    }
+
+    #[test]
+    fn redirects_at_any_offsets_keep_every_tool_event_once_and_in_order() {
+        // The crossed bound #250 reported: an earlier redirect consumed more
+        // events than remain, so a later offset measured against the remainder
+        // put the clamp's minimum above its maximum.
+        assert_eq!(
+            split_at(&[4, 5, 6], 6),
+            [vec![0, 1, 2, 3], vec![4], vec![5], vec![]]
+        );
+        // An offset that decreases after earlier events were consumed takes
+        // nothing for its turn; nothing is repeated or lost.
+        assert_eq!(
+            split_at(&[4, 2, 6], 6),
+            [vec![0, 1, 2, 3], vec![], vec![4, 5], vec![]]
+        );
+        // Offsets past the call's total stop at it, and the reply keeps the rest.
+        assert_eq!(
+            split_at(&[3, 9, 12], 6),
+            [vec![0, 1, 2], vec![3, 4, 5], vec![], vec![]]
+        );
+        // Repeated offsets give the later turn nothing of its own.
+        assert_eq!(
+            split_at(&[2, 2, 2, 5], 6),
+            [vec![0, 1], vec![], vec![], vec![2, 3, 4], vec![5]]
+        );
+        // A zero offset — a turn redirected before it observed anything.
+        assert_eq!(
+            split_at(&[0, 0, 3], 4),
+            [vec![], vec![], vec![0, 1, 2], vec![3]]
+        );
+        // Every shape keeps every event exactly once, in order.
+        for offsets in [
+            &[1, 3, 2, 7, 0, 5][..],
+            &[6, 6, 6],
+            &[5, 1, 4, 2],
+            &[100, 1],
+        ] {
+            let flat: Vec<usize> = split_at(offsets, 6).into_iter().flatten().collect();
+            assert_eq!(flat, (0..6).collect::<Vec<_>>(), "{offsets:?}");
+        }
     }
 
     /// An in-memory provider scripted with canned turns, so the loop's
