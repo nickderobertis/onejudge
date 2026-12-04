@@ -16,8 +16,15 @@ from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
 
 from ._errors import ContractError, OneJudgeProcessError, OneJudgeTimeoutError
-from ._generated_types import FailureReport, JudgeTool, RunConfig, RunReport, StreamEvent
-from ._result import RunResult
+from ._generated_types import (
+    FailureReport,
+    JudgeTool,
+    RunConfig,
+    RunReport,
+    SideCompaction,
+    StreamEvent,
+)
+from ._result import CompactResult, RunResult
 
 _STREAM_LIMIT = 16 * 1024 * 1024
 
@@ -90,11 +97,71 @@ def _input(value: Any) -> dict[str, Any]:
     return {keys.get(key, key): item for key, item in checked.items()}
 
 
+def _side_compactions(stdout: bytes) -> list[SideCompaction]:
+    """Read `onejudge compact`'s stdout: one JSON array of side outcomes, in order.
+
+    Each element is validated against the generated `side_compaction` contract, so
+    an array that parses but carries an outcome this SDK does not model is a
+    `ContractError`, never a typed result.
+    """
+    try:
+        value = json.loads(stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ContractError(f"onejudge compact returned invalid JSON: {error}") from error
+    if not isinstance(value, list):
+        raise ContractError("invalid onejudge compaction contract: expected a JSON array")
+    return [
+        cast(
+            "SideCompaction",
+            _validate(
+                "side_compaction", item, f"invalid onejudge compaction contract at [{index}]"
+            ),
+        )
+        for index, item in enumerate(value)
+    ]
+
+
+def _check_options(provider: Optional[str], timeout: Optional[float]) -> None:
+    """Validate the options `run` and `compact` share, before anything is spawned."""
+    if provider not in (None, "oneharness", "command", "split"):
+        raise ContractError("invalid onejudge provider: expected oneharness, command, or split")
+    if timeout is not None and (isinstance(timeout, bool) or timeout <= 0):
+        raise ContractError("invalid onejudge timeout: expected a positive number")
+
+
+def _check_variable(key: Any, item: Any) -> None:
+    if not isinstance(key, str) or not key or "=" in key or "\0" in key:
+        raise ContractError(f"invalid environment variable name: {key!r}")
+    if not isinstance(item, str) or "\0" in item:
+        raise ContractError(f"invalid environment variable {key!r}: expected a string")
+
+
 async def _bounded(awaitable: Awaitable[_T], timeout: Optional[float]) -> _T:
     """Await `awaitable`, under `timeout` seconds when the caller set one."""
     if timeout is None:
         return await awaitable
     return await asyncio.wait_for(awaitable, timeout=timeout)
+
+
+def _write_config(directory: str, parsed: Mapping[str, Any]) -> Path:
+    """Write the effective config as JSON (valid YAML) for the CLI to read."""
+    config_path = Path(directory) / "effective.onejudge.json"
+    config_path.write_text(json.dumps(parsed), encoding="utf-8")
+    return config_path
+
+
+async def _exchange(
+    process: asyncio.subprocess.Process, awaitable: Awaitable[_T], timeout: Optional[float]
+) -> _T:
+    """Await one exchange with `process`, reaping it on a timeout or any failure."""
+    try:
+        return await _bounded(awaitable, timeout)
+    except asyncio.TimeoutError as error:
+        await _terminate(process)
+        raise OneJudgeTimeoutError(timeout or 0) from error
+    except BaseException:
+        await _terminate(process)
+        raise
 
 
 async def _stream_exchange(
@@ -235,6 +302,26 @@ class OneJudge:
         self._executable_args = tuple(executable_args)
         self._env = dict(env or {})
 
+    def _process_env(self, env: Optional[Mapping[str, str]]) -> dict[str, str]:
+        """The child's environment: this process's, then the client's, then the call's."""
+        process_env = {**os.environ, **self._env, **dict(env or {})}
+        for key, item in process_env.items():
+            _check_variable(key, item)
+        return process_env
+
+    async def _spawn(
+        self, args: Sequence[str], env: Mapping[str, str], cwd: Optional[str]
+    ) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
+            *self._command(args, env.get("PATH")),
+            cwd=cwd,
+            env=dict(env),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=_STREAM_LIMIT,
+        )
+
     def _command(self, args: Sequence[str], path: Optional[str] = None) -> tuple[str, ...]:
         command = self._executable or os.environ.get("ONEJUDGE_BIN")
         if command is None:
@@ -269,50 +356,26 @@ class OneJudge:
         streaming = on_event is not None or on_judge_tool is not None
         if not isinstance(task, str):
             raise ContractError("invalid onejudge task: expected a string")
-        if provider not in (None, "oneharness", "command", "split"):
-            raise ContractError("invalid onejudge provider: expected oneharness, command, or split")
-        if timeout is not None and (isinstance(timeout, bool) or timeout <= 0):
-            raise ContractError("invalid onejudge timeout: expected a positive number")
-        process_env = {**os.environ, **self._env, **dict(env or {})}
-        for key, item in process_env.items():
-            if not isinstance(key, str) or not key or "=" in key or "\0" in key:
-                raise ContractError(f"invalid environment variable name: {key!r}")
-            if not isinstance(item, str) or "\0" in item:
-                raise ContractError(f"invalid environment variable {key!r}: expected a string")
+        _check_options(provider, timeout)
+        process_env = self._process_env(env)
         with tempfile.TemporaryDirectory(prefix="onejudge-python-") as directory:
-            config_path = Path(directory) / "effective.onejudge.json"
-            config_path.write_text(json.dumps(parsed), encoding="utf-8")
+            config_path = _write_config(directory, parsed)
             args = ["run", str(config_path), "--task", "-", "--format", "json"]
             if streaming:
                 args.append("--stream")
             if provider is not None:
                 args.extend(("--provider", provider))
-            process = await asyncio.create_subprocess_exec(
-                *self._command(args, process_env.get("PATH")),
-                cwd=cwd,
-                env=process_env,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=_STREAM_LIMIT,
-            )
+            process = await self._spawn(args, process_env, cwd)
             stdout_bytes = b""
             streamed: Optional[RunReport] = None
-            try:
-                if not streaming:
-                    stdout_bytes, stderr_bytes = await _bounded(
-                        process.communicate(task.encode()), timeout
-                    )
-                else:
-                    streamed, stderr_bytes = await _bounded(
-                        _stream_exchange(process, task, on_event, on_judge_tool), timeout
-                    )
-            except asyncio.TimeoutError as error:
-                await _terminate(process)
-                raise OneJudgeTimeoutError(timeout or 0) from error
-            except BaseException:
-                await _terminate(process)
-                raise
+            if not streaming:
+                stdout_bytes, stderr_bytes = await _exchange(
+                    process, process.communicate(task.encode()), timeout
+                )
+            else:
+                streamed, stderr_bytes = await _exchange(
+                    process, _stream_exchange(process, task, on_event, on_judge_tool), timeout
+                )
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         returncode = process.returncode or 0
         if returncode not in (0, 1):
@@ -327,3 +390,43 @@ class OneJudge:
             raise ContractError(f"onejudge returned invalid JSON: {error}") from error
         report = cast("RunReport", _validate("report", value, "invalid onejudge report contract"))
         return RunResult(exit_code=returncode, stderr=stderr, raw=report)
+
+    async def compact(
+        self,
+        config: RunConfig,
+        *,
+        provider: Optional[str] = None,
+        cwd: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> CompactResult:
+        """Compact each side of an idle conversation that is over its threshold.
+
+        Runs ``onejudge compact`` with ``config`` -- the same config, and the same
+        ``provider`` override, the conversation's runs were given, so each side is
+        the session, config list and seam those runs used. The thresholds are the
+        config's ``idle_compact``. Call it **only while no turn of the conversation
+        is open**: a compaction forks the conversation and rebinds its session to
+        the fork, and a turn in flight would still be writing to the original
+        (`docs/idle-compact.md`).
+
+        Exit 0 (no side ``failed``, ``unread`` or ``cancelled``) and exit 1 return
+        a :class:`CompactResult` holding every side's validated outcome; any other
+        exit -- a bad config or usage -- raises :class:`OneJudgeProcessError`.
+        """
+        parsed = _input(config)
+        _check_options(provider, timeout)
+        process_env = self._process_env(env)
+        with tempfile.TemporaryDirectory(prefix="onejudge-python-") as directory:
+            args = ["compact", str(_write_config(directory, parsed))]
+            if provider is not None:
+                args.extend(("--provider", provider))
+            process = await self._spawn(args, process_env, cwd)
+            stdout, stderr_bytes = await _exchange(process, process.communicate(b""), timeout)
+        stderr = stderr_bytes.decode("utf-8", errors="replace")
+        returncode = process.returncode or 0
+        if returncode not in (0, 1):
+            raise OneJudgeProcessError(returncode, stderr)
+        return CompactResult(
+            exit_code=returncode, stderr=stderr, outcomes=_side_compactions(stdout)
+        )

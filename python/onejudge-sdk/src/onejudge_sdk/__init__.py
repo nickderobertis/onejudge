@@ -4,6 +4,8 @@ from ._client import EventHandler, JudgeToolHandler, OneJudge
 from ._errors import ContractError, OneJudgeProcessError, OneJudgeTimeoutError
 from ._generated_types import (
     CandidateAttempt,
+    CompactionSide,
+    CompactionStatus,
     ControlAddress,
     Decision,
     EvalConfig,
@@ -24,6 +26,7 @@ from ._generated_types import (
     Role,
     RunConfig,
     RunReport,
+    SideCompaction,
     SpawnedProcess,
     StreamEvent,
     Telemetry,
@@ -32,11 +35,14 @@ from ._generated_types import (
     Usage,
     UserConfig,
 )
-from ._result import RunResult
+from ._result import CompactResult, RunResult
 from ._version import __version__
 
 __all__ = [
     "CandidateAttempt",
+    "CompactResult",
+    "CompactionSide",
+    "CompactionStatus",
     "ContractError",
     "ControlAddress",
     "Decision",
@@ -64,6 +70,7 @@ __all__ = [
     "RunConfig",
     "RunReport",
     "RunResult",
+    "SideCompaction",
     "SpawnedProcess",
     "StreamEvent",
     "Telemetry",

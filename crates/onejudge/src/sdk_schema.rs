@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::{
     cli::{Config, FailureReport},
     note::Note,
-    JudgeTool, Observation, Report, StreamEvent,
+    JudgeTool, Observation, Report, SideCompaction, StreamEvent,
 };
 
 /// The deterministic bundle of onejudge's public SDK input/output contracts.
@@ -34,6 +34,9 @@ pub struct SdkSchemaBundle {
     /// run fails, carrying the classified error and the harness attribution the
     /// run had recorded.
     pub failure_report: Schema,
+    /// One side's outcome as `onejudge compact` prints it: the verb writes a JSON
+    /// array of these, one per configured side, in order.
+    pub side_compaction: Schema,
     /// The command-provider request frames (`docs/protocol.md`), one per operation,
     /// keyed by the id each is registered under: `agent.onejudge-frame.<op>@8`.
     pub frames: BTreeMap<String, Schema>,
@@ -199,6 +202,7 @@ pub fn bundle() -> SdkSchemaBundle {
         judge_tool: schema_for_serialize::<JudgeTool<'static>>(),
         observation: schema_for_serialize::<Observation<'static>>(),
         failure_report: schema_for_serialize::<FailureReport>(),
+        side_compaction: schema_for_serialize::<SideCompaction>(),
         frames: frame_schemas()
             .into_iter()
             .map(|(id, schema)| (id.to_string(), schema))

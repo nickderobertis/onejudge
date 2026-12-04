@@ -100,6 +100,7 @@ fn supervisor_above_tokens<'de, D: serde::Deserializer<'de>>(
 
 /// Which side of the conversation a [`SideCompaction`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum CompactionSide {
     /// The worker under evaluation.
@@ -110,6 +111,7 @@ pub enum CompactionSide {
 
 /// How one side's idle compaction ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum CompactionStatus {
     /// The side was over its threshold and oneharness compacted it; its session
@@ -134,6 +136,7 @@ pub enum CompactionStatus {
 
 /// What [`IdleCompaction::run`] did to one side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
 pub struct SideCompaction {
     /// Which side.
     pub side: CompactionSide,

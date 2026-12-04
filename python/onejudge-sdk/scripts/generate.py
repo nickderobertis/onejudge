@@ -24,6 +24,7 @@ TYPE_ROOTS = {
     "stream_event": "StreamEvent",
     "judge_tool": "JudgeTool",
     "failure_report": "FailureReport",
+    "side_compaction": "SideCompaction",
 }
 
 
@@ -66,23 +67,28 @@ def property_map(node: Any, result: dict[str, str]) -> None:
         property_map(value, result)
 
 
-def literal_expression(values: list[Any]) -> str:
+def literal_expression(values: list[Any], lead: int = 0) -> str:
     """Render JSON constants as a Python Literal expression.
 
-    Wrapped one value per line once the single-line form would exceed the
+    Wrapped one value per line once the single-line form, after the `lead`
+    columns that precede it on its line (an alias's `Name = `), would exceed the
     formatter's line length, so a wide enum (every provider failure category, say)
     is emitted already formatted rather than failing `ruff format --check`.
     """
     rendered = [json.dumps(value) for value in values]
     single = f"Literal[{', '.join(rendered)}]"
-    if len(single) <= LINE_LENGTH:
+    if lead + len(single) <= LINE_LENGTH:
         return single
     body = "".join(f"    {value},\n" for value in rendered)
     return f"Literal[\n{body}]"
 
 
-def type_expression(schema: dict[str, Any]) -> str:
-    """Render a JSON Schema node as a precise Python type expression."""
+def type_expression(schema: dict[str, Any], lead: int = 0) -> str:
+    """Render a JSON Schema node as a precise Python type expression.
+
+    `lead` is the width of what precedes the expression on its line; it decides
+    whether a bare `Literal` is wrapped.
+    """
     if "$ref" in schema:
         reference = schema["$ref"]
         if not isinstance(reference, str):
@@ -94,7 +100,7 @@ def type_expression(schema: dict[str, Any]) -> str:
         nullable = len(non_null) != len(variants)
         constants = [item["const"] for item in non_null if "const" in item]
         if len(constants) == len(non_null):
-            expression = literal_expression(constants)
+            expression = literal_expression(constants, 0 if nullable else lead)
         else:
             expressions = list(dict.fromkeys(type_expression(item) for item in non_null))
             expression = (
@@ -108,9 +114,9 @@ def type_expression(schema: dict[str, Any]) -> str:
         expression = expressions[0] if len(expressions) == 1 else f"Union[{', '.join(expressions)}]"
         return f"Optional[{expression}]" if len(non_null) != len(kind) else expression
     if "const" in schema:
-        return literal_expression([schema["const"]])
+        return literal_expression([schema["const"]], lead)
     if "enum" in schema:
-        return literal_expression(schema["enum"])
+        return literal_expression(schema["enum"], lead)
     if kind == "string":
         return "str"
     if kind == "boolean":
@@ -168,7 +174,7 @@ def types_module(bundle: dict[str, Any]) -> str:
         if schema.get("type") == "object":
             objects.append(typed_dict(name, schema))
         else:
-            aliases.append(f"{name} = {type_expression(schema)}")
+            aliases.append(f"{name} = {type_expression(schema, len(name) + 3)}")
     objects.extend(typed_dict(name, bundle[root]) for root, name in TYPE_ROOTS.items())
     body = "\n".join(aliases)
     if aliases and objects:

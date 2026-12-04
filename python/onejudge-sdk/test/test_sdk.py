@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 
 from onejudge_sdk import (
@@ -32,6 +34,8 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 BINARY = ROOT / "target" / "debug" / f"onejudge{SUFFIX}"
 ECHO = ROOT / "target" / "debug" / f"onejudge-echo-provider{SUFFIX}"
 FIXTURE = Path(__file__).with_name("fixture_cli.py")
+FAKE_HARNESS = ROOT / "target" / "debug" / f"onejudge-fake-harness{SUFFIX}"
+ONEHARNESS_CLI = ROOT / "target" / "debug" / f"onejudge-oneharness-cli{SUFFIX}"
 
 
 def rust_schema_version() -> int:
@@ -57,6 +61,75 @@ def command_config(*, incomplete: bool = False) -> RunConfig:
     if incomplete:
         config["user"] = {"persona": "tester", "max_turns": 1}
     return config
+
+
+class _IdleConversation:
+    """A two-party conversation run to completion, then left idle to compact.
+
+    Both parties run through the released oneharness CLI shell; only the paid
+    harness is doubled (`onejudge-fake-harness`, which files every conversation at
+    a context of 1000 tokens), exactly as `onejudge-cli-e2e`'s `compact.rs` drives
+    the verb from the command line.
+    """
+
+    SIZE = 1000
+
+    def __init__(self, session: str, threshold: int) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="oj-sdk-compact-"))
+        worktree = self.root / "worktree"
+        worktree.mkdir()
+        (worktree / "SKILL.md").write_text("---\nname: demo\n---\nDo it.\n", encoding="utf-8")
+        for who in ("worker", "judge"):
+            (self.root / f"{who}.toml").write_text(
+                f'harnesses = ["claude-code:{who}"]\n'
+                f"history_dir = {json.dumps(str(self.root / 'history'))}\n\n"
+                f"[harness.claude-code]\nbin = {json.dumps(str(FAKE_HARNESS))}\n"
+                f"[harness.claude-code.variant.{who}.env]\n"
+                f'ONEJUDGE_FAKE_HARNESS_WHO = "{who}"\n',
+                encoding="utf-8",
+            )
+        evaluated = self.root / "evaluated.log"
+        self.config: RunConfig = {
+            "provider": {
+                "kind": "oneharness",
+                "bin": str(ONEHARNESS_CLI),
+                "worker_config": str(self.root / "worker.toml"),
+                "judge_config": str(self.root / "judge.toml"),
+            },
+            "skill": str(worktree),
+            "system_prompt": "[[reply:on it]]",
+            "session": session,
+            "idle_compact": {
+                "agent_above_tokens": threshold,
+                "supervisor_above_tokens": threshold,
+            },
+            "user": {
+                "persona": (
+                    f"A reviewer. [[artifact-evaluator:{evaluated}]][[artifact-supervisor-turns:2]]"
+                ),
+                "done_when": "the job is done",
+                "max_turns": 3,
+                "settle_on_noop": False,
+            },
+        }
+        self.env = {
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_CONFIG_HOME": str(self.root / "config-home"),
+            "CLAUDE_CONFIG_DIR": str(self.root / "claude"),
+            "ONEJUDGE_FAKE_HARNESS_FILE_CONVERSATIONS": "1",
+            "ONEJUDGE_FAKE_HARNESS_CONVERSATION_LOG": str(self.root / "conversations.jsonl"),
+        }
+
+    def environment(self, extra: Mapping[str, str]) -> dict[str, str]:
+        return {**self.env, **extra}
+
+    def compactions(self) -> int:
+        """How many compactions the harness double has been asked for."""
+        log = self.root / "conversations.jsonl"
+        if not log.exists():
+            return 0
+        lines = log.read_text(encoding="utf-8").splitlines()
+        return sum(json.loads(line)["side"] == "compact" for line in lines if line)
 
 
 class OneJudgeTests(unittest.IsolatedAsyncioTestCase):
@@ -366,6 +439,114 @@ class OneJudgeTests(unittest.IsolatedAsyncioTestCase):
             if os.name != "nt":  # POSIX-only liveness probe
                 with self.subTest(mode=mode), self.assertRaises(ProcessLookupError):
                     os.kill(pid, 0)
+
+    @unittest.skipIf(sys.platform == "win32", "the harness double files conversations on unix")
+    async def test_compact_reports_each_side_of_an_idle_conversation(self) -> None:
+        """Exit 1 and exit 0 are both typed results carrying every side's outcome."""
+        conversation = _IdleConversation("sdk-compact", _IdleConversation.SIZE // 2)
+        client = OneJudge(executable=str(BINARY))
+        ran = await client.run(
+            conversation.config,
+            "start the job [[evaluate]] and report when the job is done",
+            cwd=str(conversation.root),
+            env=conversation.env,
+            timeout=120,
+        )
+        self.assertTrue(ran.completed, ran.stderr)
+
+        # A compaction the harness refuses: exit 1, each side `failed` with its
+        # reason, and nothing compacted.
+        refused = await client.compact(
+            conversation.config,
+            cwd=str(conversation.root),
+            env=conversation.environment({"ONEJUDGE_FAKE_HARNESS_COMPACT": "fail"}),
+            timeout=120,
+        )
+        self.assertEqual(refused.exit_code, 1)
+        self.assertFalse(refused.succeeded)
+        self.assertEqual([o["side"] for o in refused.outcomes], ["agent", "supervisor"])
+        for outcome in refused.outcomes:
+            self.assertEqual(outcome["status"], "failed", outcome)
+            self.assertTrue(outcome["reason"], outcome)
+
+        # The same idle conversation, compacted: exit 0, sides in order, and the
+        # harness asked once more per side (it logs refused attempts too).
+        attempts = conversation.compactions()
+        compacted = await client.compact(
+            conversation.config,
+            provider="oneharness",
+            cwd=str(conversation.root),
+            env=conversation.env,
+            timeout=120,
+        )
+        self.assertEqual(compacted.exit_code, 0, compacted.stderr)
+        self.assertTrue(compacted.succeeded)
+        self.assertIsInstance(compacted.stderr, str)
+        self.assertEqual(
+            [(o["side"], o["session"], o["status"]) for o in compacted.outcomes],
+            [
+                ("agent", "sdk-compact-skill", "compacted"),
+                ("supervisor", "sdk-compact-user", "compacted"),
+            ],
+        )
+        for outcome in compacted.outcomes:
+            self.assertEqual(outcome["threshold"], _IdleConversation.SIZE // 2)
+            self.assertEqual(outcome["context_tokens"], _IdleConversation.SIZE)
+            self.assertIsNone(outcome["reason"])
+        self.assertEqual(conversation.compactions(), attempts + 2)
+        shutil.rmtree(conversation.root, ignore_errors=True)
+
+    async def test_compact_config_or_usage_failure_raises_process_error(self) -> None:
+        """A refused config or command line is a process error, never a result."""
+        with self.assertRaises(OneJudgeProcessError) as raised:
+            await OneJudge(executable=str(BINARY)).compact(
+                {"skill": "/definitely/not/a/skill/directory"}
+            )
+        self.assertEqual(raised.exception.returncode, 2)
+        self.assertIn("config error", raised.exception.stderr)
+
+        usage = OneJudge(executable=str(BINARY), executable_args=("--not-a-flag",))
+        with self.assertRaises(OneJudgeProcessError) as raised:
+            await usage.compact({})
+        self.assertEqual(raised.exception.returncode, 2)
+        self.assertIn("--not-a-flag", raised.exception.stderr)
+
+        client = OneJudge(executable="definitely-not-started")
+        for config, kwargs in (
+            ({"unknown": True}, {}),
+            ({}, {"provider": "other"}),
+            ({}, {"timeout": 0}),
+            ({}, {"env": {"BAD=NAME": "value"}}),
+        ):
+            with self.subTest(config=config, kwargs=kwargs), self.assertRaises(ContractError):
+                # Deliberately invalid: refused before anything is spawned.
+                await client.compact(config, **kwargs)  # type: ignore[arg-type]
+
+    async def test_compact_rejects_outcomes_outside_the_generated_contract(self) -> None:
+        """Parsed JSON that violates the side-compaction schema is a ContractError."""
+        for mode, needle in (
+            ("compaction-bad-status", "invalid onejudge compaction contract at [1]"),
+            ("compaction-missing-field", "invalid onejudge compaction contract at [0]"),
+            ("compaction-object", "expected a JSON array"),
+            ("compaction-garbage", "compact returned invalid JSON"),
+        ):
+            client = OneJudge(
+                executable=sys.executable,
+                executable_args=(str(FIXTURE),),
+                env={"ONEJUDGE_SDK_FIXTURE_MODE": mode},
+            )
+            with self.subTest(mode=mode), self.assertRaises(ContractError) as raised:
+                await client.compact({})
+            self.assertIn(needle, str(raised.exception))
+        # The well-formed outcome the bad ones are edits of is a typed result.
+        good = OneJudge(
+            executable=sys.executable,
+            executable_args=(str(FIXTURE),),
+            env={"ONEJUDGE_SDK_FIXTURE_MODE": "compaction-valid"},
+        )
+        result = await good.compact({})
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual([o["status"] for o in result.outcomes], ["unread", "skipped"])
 
     async def test_on_event_is_validated_before_spawn(self) -> None:
         """A non-callable handler fails at the Python boundary, not mid-run."""

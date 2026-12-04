@@ -303,6 +303,8 @@ named JSON Schema roots:
   (`Engine::run_observing`);
 - `failure_report`: the document `--format json` writes **instead of** a report
   when the run fails (see below);
+- `side_compaction`: one side's outcome as `onejudge compact` prints it, in the
+  JSON array of one per configured side ([idle-compact.md](idle-compact.md#the-outcome));
 - `frames`: the command-provider request frames, one per operation, keyed by the
   id each is registered under — `agent.onejudge-frame.<op>@8` for `respond`,
   `user`, `supervisor`, `judge` and `assess` (the `agent.` prefix is the
