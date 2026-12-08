@@ -58,6 +58,9 @@ pub(crate) struct TurnSpec {
     pub(crate) control: bool,
     /// Normalized harness permission mode.
     pub(crate) mode: Option<PermissionMode>,
+    /// Repository skills, by name, oneharness must deliver into the harness's
+    /// context and record on the result. Worker side only.
+    pub(crate) required_skills: Vec<String>,
     /// The prompt this turn sends.
     pub(crate) prompt: String,
 }
@@ -80,6 +83,7 @@ pub(crate) fn request(spec: &TurnSpec) -> RunRequest {
         stream: Some(spec.stream),
         control: spec.control,
         mode: spec.mode,
+        required_skills: spec.required_skills.clone(),
         // An owned value, so the `--prompt-file -` hop that exists only to keep a
         // long transcript off the OS argv disappears; oneharness moves a large
         // prompt off the *harness's* argv itself (`LARGE_INPUT_THRESHOLD`).
@@ -157,6 +161,11 @@ pub(crate) fn argv(spec: &TurnSpec) -> Vec<String> {
         args.push("--mode".into());
         args.push(mode.as_str().into());
     }
+    // Repeatable, in the order the conversation named them.
+    for name in &spec.required_skills {
+        args.push("--require-skill".into());
+        args.push(name.clone());
+    }
     args
 }
 
@@ -212,6 +221,10 @@ mod tests {
             Some(("mode", |r| r.mode == Some(PermissionMode::ReadOnly))),
         ),
         (
+            "--require-skill",
+            Some(("required_skills", |r| !r.required_skills.is_empty())),
+        ),
+        (
             "--prompt-file",
             Some(("prompt", |r| {
                 !r.prompt.is_empty() && r.prompt_file.is_empty()
@@ -239,6 +252,7 @@ mod tests {
             stream: true,
             control: true,
             mode: Some(PermissionMode::ReadOnly),
+            required_skills: vec!["run-e2e".into(), "migrate".into()],
             prompt: "the whole transcript".into(),
         }
     }
@@ -341,6 +355,19 @@ mod tests {
             request(&spec).history_label,
             ["role=worker", "session=sess"]
         );
+    }
+
+    #[test]
+    fn required_skills_are_one_flag_per_skill_in_order_on_both_renderings() {
+        let spec = populated();
+        let argv = argv(&spec);
+        let skills: Vec<&String> = argv
+            .windows(2)
+            .filter(|w| w[0] == "--require-skill")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(skills, ["run-e2e", "migrate"]);
+        assert_eq!(request(&spec).required_skills, ["run-e2e", "migrate"]);
     }
 
     #[test]

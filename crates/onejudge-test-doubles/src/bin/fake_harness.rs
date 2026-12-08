@@ -48,8 +48,9 @@
 //! `silent` writes nothing and waits to be reaped — a judge that never answers,
 //! which the judge's oneharness `timeout` turns into a failed turn. Worker turns
 //! ignore it. `ONEJUDGE_FAKE_HARNESS_PROMPT_LOG` names a file every invocation
-//! appends `{"side":"worker"|"judge","prompt":…}` to, so a journey asserts what a
-//! party was handed — and that a party was never invoked at all.
+//! appends `{"side":"worker"|"judge","prompt":…,"cwd":…}` to, so a journey asserts
+//! what a party was handed and the directory it ran in — and that a party was
+//! never invoked at all.
 //!
 //! `ONEJUDGE_FAKE_HARNESS_FILE_CONVERSATIONS=1` files each claude-code turn where
 //! Claude Code files its conversations, under a token of its own, so `oneharness
@@ -218,7 +219,15 @@ fn main() {
         .filter(|path| !path.is_empty())
     {
         let side = if evaluator { "judge" } else { "worker" };
-        log_event(&path, &serde_json::json!({"side": side, "prompt": prompt}));
+        // The directory oneharness started this harness in, so a journey can
+        // hold a party to the worktree it was meant to read.
+        let cwd = std::env::current_dir()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default();
+        log_event(
+            &path,
+            &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd}),
+        );
     }
     let scripted = if evaluator {
         scripted_judge_answer(&prompt)

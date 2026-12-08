@@ -118,6 +118,11 @@ impl Sandbox {
     /// harness under `worker.toml`, judged by a panel of two oneharness judges
     /// answering `alpha` and `beta`.
     fn plan(&self, alpha: &str, beta: &str) -> Plan {
+        self.config(alpha, beta).into_plan().unwrap()
+    }
+
+    /// The config [`Sandbox::plan`] resolves.
+    fn config(&self, alpha: &str, beta: &str) -> Config {
         let alpha = self.harness_config("alpha", alpha);
         let beta = self.harness_config("beta", beta);
         let yaml = format!(
@@ -131,7 +136,19 @@ impl Sandbox {
             beta = beta.display().to_string(),
             skill = self.worktree.display().to_string(),
         );
-        Config::from_yaml(&yaml).unwrap().into_plan().unwrap()
+        Config::from_yaml(&yaml).unwrap()
+    }
+
+    /// The directory each of `who`'s harness invocations ran in.
+    fn ran_in(&self, who: &str) -> Vec<PathBuf> {
+        std::fs::read_to_string(self.log(who))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                PathBuf::from(value["cwd"].as_str().unwrap())
+            })
+            .collect()
     }
 }
 
@@ -371,4 +388,90 @@ fn a_file_changed_after_it_was_read_is_judged_as_read_by_every_backend() {
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
     assert!(sandbox.prompts("worker").is_empty());
+}
+
+#[test]
+fn a_judge_only_run_naming_required_skills_lists_them_to_every_judge_in_the_worktree() {
+    let sandbox = Sandbox::new("judge-only-required-skills");
+    // The same two skills the worker-side journeys require
+    // (`tests/required_skills.rs`), one under each directory oneharness looks in.
+    let skills = [
+        (
+            "alpha-flow",
+            ".agents",
+            "Always write the changelog entry first.\n",
+        ),
+        (
+            "beta-check",
+            ".claude",
+            "Run the smoke suite before reporting.\n",
+        ),
+    ];
+    for (skill, root, body) in skills {
+        let dir = sandbox.worktree.join(root).join("skills").join(skill);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+    sandbox.clear_logs();
+    let mut config = sandbox.config("pass", "pass");
+    config.required_skills = skills.iter().map(|(skill, ..)| skill.to_string()).collect();
+    let plan = config
+        .into_plan()
+        .unwrap()
+        .with_judge_input(JudgeInput::text(
+            "# Rollout plan\nRoll back by reverting.\n",
+        ));
+    let summary = run_plan(plan, Format::Json, &mut |_| {}).expect("the judge side decides");
+    assert_eq!(exit_code(&summary), 0, "{:?}", summary.report.verdicts);
+    assert_no_agent_side(&sandbox, &summary);
+
+    // No worker turn ran, so each skill is recorded as located and undelivered.
+    let recorded = &summary.report.required_skills;
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    let criterion = format!("{DONE_WHEN}\n\n{}", onejudge::REQUIRED_SKILLS_CRITERION);
+    assert_eq!(summary.report.verdicts[0].criterion, criterion);
+    for who in ["alpha", "beta"] {
+        let prompts = judged(&sandbox, who);
+        assert_eq!(prompts.len(), 1, "{who}: {prompts:?}");
+        let prompt = &prompts[0];
+        assert!(
+            prompt.contains(onejudge::REQUIRED_SKILLS_PROMPT_MARKER),
+            "{who}: {prompt}"
+        );
+        assert!(prompt.contains(&criterion), "{who}: {prompt}");
+        for (skill, (name, root, _)) in recorded.iter().zip(skills) {
+            assert_eq!(skill.name, name);
+            assert!(skill.deliveries.is_empty(), "{skill:?}");
+            let skill_md = Path::new(&skill.skill_md);
+            assert!(skill_md.is_absolute(), "{skill:?}");
+            assert_eq!(
+                std::fs::canonicalize(skill_md).unwrap(),
+                std::fs::canonicalize(
+                    sandbox
+                        .worktree
+                        .join(root)
+                        .join("skills")
+                        .join(name)
+                        .join("SKILL.md")
+                )
+                .unwrap()
+            );
+            assert!(
+                prompt.contains(&format!(
+                    "  - {name}\n    SKILL.md: {}\n    sha256: {}\n    Delivered to the worker: \
+                     (no worker turn has run)\n",
+                    skill.skill_md, skill.sha256
+                )),
+                "{who}: {prompt}"
+            );
+        }
+        // Each judge's harness ran in the worktree, where those paths are read.
+        for dir in sandbox.ran_in(who) {
+            assert_eq!(
+                std::fs::canonicalize(&dir).unwrap(),
+                std::fs::canonicalize(&sandbox.worktree).unwrap(),
+                "{who}"
+            );
+        }
+    }
 }

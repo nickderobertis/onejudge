@@ -23,6 +23,7 @@ Config {
         "/definitely/not/a/skill/directory",
     ),
     system_prompt: None,
+    required_skills: [],
     task: None,
     user: None,
     session: None,

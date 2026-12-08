@@ -27,6 +27,7 @@ Config {
     system_prompt: Some(
         "work carefully [[event:git status]]",
     ),
+    required_skills: [],
     task: None,
     user: None,
     session: None,

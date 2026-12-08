@@ -120,6 +120,14 @@ impl Invocation {
         self.actions().iter().filter_map(tool_event).collect()
     }
 
+    /// The required skills the candidate that ran was given, as oneharness
+    /// recorded them. Empty when the run named none, or no candidate ran.
+    pub(crate) fn skills(&self) -> Vec<oneharness_core::domain::report::SkillDelivery> {
+        self.result()
+            .map(|result| result.skills.clone())
+            .unwrap_or_default()
+    }
+
     /// Every normalized event the turn reported, exactly as oneharness reported it
     /// — the worker's own `message` and `reasoning` items beside its tool activity.
     pub(crate) fn actions(&self) -> &[ActionEvent] {

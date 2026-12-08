@@ -1,7 +1,7 @@
 # Golden documents
 
-Checked-in bytes the gate holds this crate to. `report.example-v14.json` and
-`report.schema-v14.json` are the `Report` wire contract (`tests/contract.rs`).
+Checked-in bytes the gate holds this crate to. `report.example-v15.json` and
+`report.schema-v15.json` are the `Report` wire contract (`tests/contract.rs`).
 The captured journeys live with the suites that replay them:
 `crates/onejudge-e2e/tests/golden/notes/` and
 `crates/onejudge-cli-e2e/tests/golden/`.

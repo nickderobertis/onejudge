@@ -8,8 +8,8 @@
 use onejudge::{
     CandidateAttempt, ControlAddress, ControlOutcome, Decision, FellThrough, HarnessAttribution,
     JudgeDecision, JudgeKind, JudgePosture, JudgeValue, JudgeVerdict, JudgedTurn, Message,
-    NamedVerdict, PartyTelemetry, Report, SessionLink, SpawnedProcess, Telemetry, TelemetryRole,
-    ToolEvent, Transcript, Usage, SCHEMA_VERSION,
+    NamedVerdict, PartyTelemetry, Report, RequiredSkill, SessionLink, SkillTurnDelivery,
+    SpawnedProcess, Telemetry, TelemetryRole, ToolEvent, Transcript, Usage, SCHEMA_VERSION,
 };
 
 /// The posture the canonical report's `reviewer` judge ran under: `auto`, set
@@ -245,6 +245,18 @@ fn canonical_report() -> Report {
             },
         ],
     }];
+    // The v15 addition: the repository skill this conversation required of its
+    // worker — the `SKILL.md` it resolved to, and the channel oneharness
+    // reported delivering it through on the one worker turn.
+    report.required_skills = vec![RequiredSkill {
+        name: "commit-style".into(),
+        skill_md: "/work/repo/.agents/skills/commit-style/SKILL.md".into(),
+        sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+        deliveries: vec![SkillTurnDelivery {
+            turn: 1,
+            delivery: "system".into(),
+        }],
+    }];
     // The address a supervisor interrupts this run's agent turn at — exactly the
     // three values `oneharness interrupt` takes, and nothing else.
     report = report.with_control(&ControlOutcome::Open(ControlAddress {
@@ -286,19 +298,19 @@ fn canonical_report() -> Report {
     report
 }
 
-const EXAMPLE_GOLDEN: &str = include_str!("golden/report.example-v14.json");
+const EXAMPLE_GOLDEN: &str = include_str!("golden/report.example-v15.json");
 #[cfg(feature = "sdk-schema")]
-const SCHEMA_GOLDEN: &str = include_str!("golden/report.schema-v14.json");
+const SCHEMA_GOLDEN: &str = include_str!("golden/report.schema-v15.json");
 
 #[test]
-fn report_matches_the_golden_example_v14() {
-    assert_eq!(SCHEMA_VERSION, 14, "golden is for schema v14");
+fn report_matches_the_golden_example_v15() {
+    assert_eq!(SCHEMA_VERSION, 15, "golden is for schema v15");
     let actual = serde_json::to_string_pretty(&canonical_report()).unwrap();
     assert_eq!(
         actual.trim(),
         EXAMPLE_GOLDEN.trim(),
         "the Report wire form changed. If this is intentional, bump SCHEMA_VERSION \
-         and update the v14 contract goldens. Actual serialization:\n{actual}"
+         and update the v15 contract goldens. Actual serialization:\n{actual}"
     );
 }
 
@@ -344,7 +356,7 @@ fn the_contract_doc_states_the_version_this_build_stamps() {
 
 #[cfg(feature = "sdk-schema")]
 #[test]
-fn generated_report_schema_matches_the_schema_v14_golden() {
+fn generated_report_schema_matches_the_schema_v15_golden() {
     let actual = serde_json::to_value(onejudge::sdk_schema::bundle().report).unwrap();
     let golden: serde_json::Value = serde_json::from_str(SCHEMA_GOLDEN).unwrap();
     assert_eq!(

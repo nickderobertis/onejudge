@@ -151,6 +151,18 @@ class JudgePosture(TypedDict):
     config_files: Sequence[str]
 
 
+class RequiredSkill(TypedDict):
+    name: str
+    skill_md: str
+    sha256: str
+    deliveries: Sequence[SkillTurnDelivery]
+
+
+class SkillTurnDelivery(TypedDict):
+    turn: int
+    delivery: str
+
+
 class _TelemetryRequired(TypedDict):
     wall_ms: int
     agent: PartyTelemetry
@@ -254,6 +266,7 @@ class RunConfig(TypedDict, total=False):
     provider: ProviderConfig
     skill: Optional[str]
     system_prompt: Optional[str]
+    required_skills: Sequence[str]
     task: Optional[str]
     user: Optional[UserConfig]
     session: Optional[str]
@@ -275,6 +288,7 @@ class RunReport(_RunReportRequired, total=False):
     completion_reason: Optional[str]
     settled_reason: Optional[str]
     judge_decisions: Sequence[JudgedTurn]
+    required_skills: Sequence[RequiredSkill]
     usage: Optional[Usage]
     telemetry: Optional[Telemetry]
     processes: Sequence[SpawnedProcess]

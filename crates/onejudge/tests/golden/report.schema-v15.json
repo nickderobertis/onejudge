@@ -51,6 +51,13 @@
         "$ref": "#/$defs/SpawnedProcess"
       }
     },
+    "required_skills": {
+      "description": "Each repository skill the conversation required of its worker, in the\norder it named them, with the delivery oneharness reported on each worker\nturn. Omitted when empty — a conversation naming no required skills.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RequiredSkill"
+      }
+    },
     "schema_version": {
       "description": "The contract version this report was serialized under.",
       "type": "integer",
@@ -931,6 +938,57 @@
         "mode",
         "source",
         "config_files"
+      ]
+    },
+    "RequiredSkill": {
+      "description": "One repository skill a conversation required of its worker\n([`Conversation::required_skills`](crate::Conversation::required_skills)):\nthe `SKILL.md` it resolved to before the first turn, and how oneharness\nreported delivering it on each worker turn since.\n\nThis is what every judge-side prompt lists, and what\n[`Report::required_skills`] records.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The skill's name, as the conversation required it.",
+          "type": "string"
+        },
+        "skill_md": {
+          "description": "The absolute path of its `SKILL.md`, as\n[`oneharness_core::skills::locate`] found it from the worktree.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of that `SKILL.md`'s bytes when it was located.",
+          "type": "string"
+        },
+        "deliveries": {
+          "description": "One record per worker turn that has run, in turn order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillTurnDelivery"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "skill_md",
+        "sha256",
+        "deliveries"
+      ]
+    },
+    "SkillTurnDelivery": {
+      "description": "How one worker turn's harness came to hold a [`RequiredSkill`].",
+      "type": "object",
+      "properties": {
+        "turn": {
+          "description": "1-based assistant-turn index, as\n[`TurnOpened::turn`](crate::TurnOpened::turn).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "delivery": {
+          "description": "The channel oneharness reported for the candidate that ran: `system`,\n`prompt`, or `session` (the resumed session already held it). The token\nis oneharness's own (`RunResult.skills[].delivery`), passed through.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn",
+        "delivery"
       ]
     }
   }

@@ -25,6 +25,7 @@ Config {
     },
     skill: None,
     system_prompt: None,
+    required_skills: [],
     task: None,
     user: None,
     session: None,

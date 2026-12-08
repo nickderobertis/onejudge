@@ -112,9 +112,9 @@ mod yaml;
 pub use command::CommandProvider;
 pub use control::{ControlAddress, ControlOutcome};
 pub use engine::{
-    Conversation, Engine, HistoryBegun, JudgeDecided, JudgeTool, Observation, Outcome, Settings,
-    SimulatedUser, Skill, StreamEvent, TurnAction, TurnClosed, TurnMessage, TurnOpened,
-    NOOP_SETTLE_LIMIT,
+    locate_required_skills, Conversation, Engine, HistoryBegun, JudgeDecided, JudgeTool,
+    Observation, Outcome, Settings, SimulatedUser, Skill, StreamEvent, TurnAction, TurnClosed,
+    TurnMessage, TurnOpened, NOOP_SETTLE_LIMIT,
 };
 pub use error::{Error, ProviderErrorKind, Result};
 pub use history_name::{agent_session_name, supervisor_session_name, HistoryScope, JudgeSideCall};
@@ -131,6 +131,9 @@ pub use oneharness::OneharnessProvider;
 /// oneharness's normalized event, re-exported because it is the payload of
 /// [`Observation::Action`] and of [`Provider::respond_observing`].
 pub use oneharness_core::domain::events::ActionEvent;
+/// oneharness's own record of one required skill as a worker turn delivered it,
+/// re-exported because it is the payload of [`AssistantTurn::skills`].
+pub use oneharness_core::domain::report::SkillDelivery;
 pub use panel::{is_valid_label, JudgeAbilities, JudgeEntry, JudgePanel};
 pub use provider::{
     build_assessment_prompt, build_assessment_prompt_with_evidence, build_judge_prompt,
@@ -140,10 +143,14 @@ pub use provider::{
     Ask, Assessment, AssistantTurn, EvidenceContext, HarnessEvent, JudgeKind, JudgeLink,
     JudgeQuery, JudgeTools, JudgeValue, JudgeVerdict, Provider, Reask, SkillRef, SupervisorOutcome,
     SupervisorQuery, SupervisorTurn, TurnOutcome, UserTurn, ARTIFACT_LISTING_LIMIT,
-    EVIDENCE_PROMPT_MARKER, EVIDENCE_TOOL_RETRY_LIMIT, SUPERVISOR_REASK_LIMIT,
+    EVIDENCE_PROMPT_MARKER, EVIDENCE_TOOL_RETRY_LIMIT, REQUIRED_SKILLS_CRITERION,
+    REQUIRED_SKILLS_INSTRUCTION, REQUIRED_SKILLS_PROMPT_MARKER, SUPERVISOR_REASK_LIMIT,
     SUPERVISOR_REASK_NOTE, SUPERVISOR_REDIRECT_NOTE, SUPERVISOR_UNPARSED_NOTE,
 };
-pub use report::{Decision, JudgeDecision, JudgedTurn, NamedVerdict, Report, SCHEMA_VERSION};
+pub use report::{
+    Decision, JudgeDecision, JudgedTurn, NamedVerdict, Report, RequiredSkill, SkillTurnDelivery,
+    SCHEMA_VERSION,
+};
 #[cfg(feature = "sdk-schema")]
 pub mod sdk_schema;
 #[cfg(feature = "skill")]

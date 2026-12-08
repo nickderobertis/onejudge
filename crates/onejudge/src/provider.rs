@@ -43,6 +43,11 @@ pub struct EvidenceContext<'a> {
     /// is why they are named rather than left to `git_status` to find. Empty adds
     /// nothing to any prompt.
     pub artifacts: &'a [String],
+    /// The repository skills the conversation required of its worker, each with
+    /// its `SKILL.md` and the deliveries recorded so far. Every judge-side prompt
+    /// lists them for the evaluator to read before ruling. Empty adds nothing to
+    /// any prompt.
+    pub required_skills: &'a [crate::RequiredSkill],
 }
 
 impl EvidenceContext<'_> {
@@ -73,6 +78,10 @@ pub struct SkillRef<'a> {
     pub dir: &'a str,
     /// The skill instructions, delivered as a real system prompt.
     pub instructions: &'a str,
+    /// The repository skills, by name, this turn's harness must be given
+    /// ([`Conversation::required_skills`](crate::Conversation::required_skills)).
+    /// Empty asks for nothing.
+    pub required_skills: &'a [String],
 }
 
 /// The kind of judgement requested.
@@ -133,6 +142,11 @@ pub struct AssistantTurn {
     /// Attached to the assistant message so consumers can analyze — and the judge
     /// can reason over — what the skill *did*.
     pub events: Vec<ToolEvent>,
+    /// One record per required skill the harness that ran this turn was given
+    /// ([`SkillRef::required_skills`]), as oneharness reported it. Empty from a
+    /// provider that cannot report delivery, which is why the engine refuses a
+    /// turn that names required skills and brings none back.
+    pub skills: Vec<crate::SkillDelivery>,
 }
 
 /// A simulated-user turn produced by the provider.
@@ -409,6 +423,16 @@ pub trait Provider {
     /// Whether this provider can decide a worker turn that was lost. The default
     /// keeps model-backed and third-party providers on the pre-v8 failure path.
     fn supervises_lost_turns(&self) -> bool {
+        false
+    }
+    /// Whether a worker turn of this provider reports, in
+    /// [`AssistantTurn::skills`], the required skills its harness was given.
+    ///
+    /// The default is `false`: only a backend that runs the worker through
+    /// oneharness can deliver a required skill and prove it did, so a
+    /// conversation naming required skills is refused before its first turn on
+    /// any other.
+    fn reports_skill_delivery(&self) -> bool {
         false
     }
     /// Discard telemetry retained from an earlier run.
@@ -837,6 +861,7 @@ pub fn build_supervisor_prompt(query: &SupervisorQuery<'_>, messages: &[Message]
             worktree: Some(query.worktree),
             history_files: &[],
             artifacts: &[],
+            required_skills: &[],
         },
     )
 }
@@ -1264,9 +1289,55 @@ fn evidence_prompt(context: EvidenceContext<'_>) -> String {
          Inspect files, git state, and full history, and verify the work yourself — for example \
          by reading the commit log or running the tests. Before the final answer you may request \
          exactly `{{\"tool\":\"git_status\"}}` or `{{\"tool\":\"git_diff\"}}`; no other member is allowed.\n\
-         Worktree: {worktree}\nHistory files (exact producer-returned paths):\n{histories}\n\n{artifacts}",
+         Worktree: {worktree}\nHistory files (exact producer-returned paths):\n{histories}\n\n{artifacts}{skills}",
         artifacts = artifacts_prompt(&context),
+        skills = required_skills_prompt(context.required_skills),
     )
+}
+
+/// The heading of the section every judge-side prompt lists the conversation's
+/// required skills under, and what the completion criterion's clause refers to.
+pub const REQUIRED_SKILLS_PROMPT_MARKER: &str = "REQUIRED SKILLS";
+
+/// The clause a conversation's required skills add to its completion criterion.
+pub const REQUIRED_SKILLS_CRITERION: &str = "The worker followed each required skill listed \
+under REQUIRED SKILLS wherever its instructions apply to the work it did.";
+
+/// What every judge is told about the skills listed to it: an `oneharness` judge
+/// in its prompt's section, a `command` judge in its frame's `required_skills`.
+pub const REQUIRED_SKILLS_INSTRUCTION: &str =
+    "The worker was required to use each repository skill below for this work, and \
+     oneharness delivered each one into the worker's context. Read each `SKILL.md` before \
+     ruling, and hold the worker to its instructions wherever they apply to the work it did.";
+
+/// The section naming the conversation's required skills. Empty when there are
+/// none, which keeps every prompt's bytes what they were before required skills
+/// existed.
+fn required_skills_prompt(skills: &[crate::RequiredSkill]) -> String {
+    if skills.is_empty() {
+        return String::new();
+    }
+    let mut section = format!("{REQUIRED_SKILLS_PROMPT_MARKER}\n{REQUIRED_SKILLS_INSTRUCTION}\n");
+    for skill in skills {
+        let deliveries = if skill.deliveries.is_empty() {
+            "(no worker turn has run)".to_string()
+        } else {
+            skill
+                .deliveries
+                .iter()
+                .map(|d| format!("turn {} ({})", d.turn, d.delivery))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        section.push_str(&format!(
+            "  - {name}\n    SKILL.md: {path}\n    sha256: {sha}\n    Delivered to the worker: {deliveries}\n",
+            name = skill.name,
+            path = skill.skill_md,
+            sha = skill.sha256,
+        ));
+    }
+    section.push('\n');
+    section
 }
 
 /// The most files listed beneath one named artifact directory.
@@ -1563,6 +1634,7 @@ mod tests {
             worktree: Some("/worktree"),
             history_files: &histories,
             artifacts: &[],
+            required_skills: &[],
         };
         let messages = transcript_with_event();
         let boolean = build_judge_prompt_with_evidence(
@@ -2040,6 +2112,7 @@ mod tests {
             worktree: Some("/w"),
             history_files: &histories,
             artifacts: &[],
+            required_skills: &[],
         });
         assert_eq!(
             prompt,
@@ -2056,6 +2129,105 @@ mod tests {
     }
 
     #[test]
+    fn every_evaluator_prompt_lists_the_required_skills_and_none_leave_it_byte_identical() {
+        let transcript = transcript_with_event();
+        let messages = &transcript.messages;
+        let skills = [
+            crate::RequiredSkill {
+                name: "run-e2e".into(),
+                skill_md: "/w/.agents/skills/run-e2e/SKILL.md".into(),
+                sha256: "a".repeat(64),
+                deliveries: vec![
+                    crate::SkillTurnDelivery {
+                        turn: 1,
+                        delivery: "system".into(),
+                    },
+                    crate::SkillTurnDelivery {
+                        turn: 2,
+                        delivery: "session".into(),
+                    },
+                ],
+            },
+            crate::RequiredSkill {
+                name: "migrate".into(),
+                skill_md: "/w/.claude/skills/migrate/SKILL.md".into(),
+                sha256: "b".repeat(64),
+                deliveries: Vec::new(),
+            },
+        ];
+        let none = EvidenceContext {
+            worktree: Some("/w"),
+            history_files: &[],
+            artifacts: &[],
+            required_skills: &[],
+        };
+        let required = EvidenceContext {
+            required_skills: &skills,
+            ..none
+        };
+        let query = JudgeQuery {
+            kind: JudgeKind::Boolean,
+            criterion: "it committed",
+            scale: None,
+        };
+        let numeric = JudgeQuery {
+            kind: JudgeKind::Numeric,
+            criterion: "it committed",
+            scale: Some((0.0, 10.0)),
+        };
+        let supervisor = SupervisorQuery {
+            task: "commit",
+            persona: "reviewer",
+            done_when: None,
+            worktree: "/w",
+            history_name: "h",
+            notes: &[],
+            turn: TurnOutcome::Taken,
+            turn_index: 1,
+        };
+        let section = format!(
+            "{REQUIRED_SKILLS_PROMPT_MARKER}\n\
+             The worker was required to use each repository skill below for this work, and \
+             oneharness delivered each one into the worker's context. Read each `SKILL.md` \
+             before ruling, and hold the worker to its instructions wherever they apply to the \
+             work it did.\n  \
+             - run-e2e\n    SKILL.md: /w/.agents/skills/run-e2e/SKILL.md\n    sha256: {a}\n    \
+             Delivered to the worker: turn 1 (system), turn 2 (session)\n  \
+             - migrate\n    SKILL.md: /w/.claude/skills/migrate/SKILL.md\n    sha256: {b}\n    \
+             Delivered to the worker: (no worker turn has run)\n\n",
+            a = "a".repeat(64),
+            b = "b".repeat(64),
+        );
+        // The section is the only thing required skills add: removing it leaves
+        // exactly the prompt a conversation naming none is sent.
+        for (with, without) in [
+            (
+                build_judge_prompt_with_evidence(&query, messages, required),
+                build_judge_prompt_with_evidence(&query, messages, none),
+            ),
+            (
+                build_judge_prompt_with_evidence(&numeric, messages, required),
+                build_judge_prompt_with_evidence(&numeric, messages, none),
+            ),
+            (
+                build_supervisor_prompt_with_evidence(&supervisor, messages, required),
+                build_supervisor_prompt_with_evidence(&supervisor, messages, none),
+            ),
+            (
+                build_assessment_prompt_with_evidence("left?", messages, required),
+                build_assessment_prompt_with_evidence("left?", messages, none),
+            ),
+        ] {
+            assert_eq!(with.matches(&section).count(), 1, "{with}");
+            assert_eq!(with.replace(&section, ""), without);
+            assert!(
+                !without.contains(REQUIRED_SKILLS_PROMPT_MARKER),
+                "{without}"
+            );
+        }
+    }
+
+    #[test]
     fn a_judges_framing_reaches_every_evaluator_prompt_and_the_default_changes_none() {
         let transcript = transcript_with_event();
         let messages = &transcript.messages;
@@ -2063,6 +2235,7 @@ mod tests {
             worktree: Some("/w"),
             history_files: &[],
             artifacts: &[],
+            required_skills: &[],
         };
         let query = JudgeQuery {
             kind: JudgeKind::Boolean,
@@ -2162,6 +2335,7 @@ mod tests {
             worktree: Some(&worktree),
             history_files: &[],
             artifacts: &named,
+            required_skills: &[],
         });
 
         let section = prompt
@@ -2238,6 +2412,7 @@ mod tests {
             worktree: Some(&worktree),
             history_files: &[],
             artifacts: &named,
+            required_skills: &[],
         });
         fs::set_permissions(plans.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -2317,6 +2492,7 @@ mod tests {
             worktree: Some(worktree),
             history_files: &[],
             artifacts: &[],
+            required_skills: &[],
         };
         let status = resolve_evidence_request("{\"tool\":\"git_status\"}", evidence)
             .unwrap()
@@ -2359,6 +2535,7 @@ mod tests {
             worktree: Some("/onejudge/evidence/worktree/does-not-exist"),
             history_files: &[],
             artifacts: &[],
+            required_skills: &[],
         };
         let error =
             resolve_evidence_request("{\"tool\":\"git_status\"}", missing_worktree).unwrap_err();

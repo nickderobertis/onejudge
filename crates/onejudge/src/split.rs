@@ -58,6 +58,11 @@ impl<S: Provider, J: Provider> SplitProvider<S, J> {
 }
 
 impl<S: Provider, J: Provider> Provider for SplitProvider<S, J> {
+    fn reports_skill_delivery(&self) -> bool {
+        // Delivery is the worker side's to report; the judge side only reads it.
+        self.skill.reports_skill_delivery()
+    }
+
     fn supervises_lost_turns(&self) -> bool {
         self.judge.supervises_lost_turns()
     }
@@ -350,6 +355,7 @@ mod tests {
             name: "s",
             dir: "/s",
             instructions: "do x",
+            required_skills: &[],
         }
     }
 

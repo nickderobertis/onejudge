@@ -211,6 +211,7 @@ fn existing_provider_callbacks_keep_their_payloads_and_can_stop_a_turn() {
             name: "legacy",
             dir: dir.to_str().unwrap(),
             instructions: "[[reply:finished]][[say:working]][[event:legacy tool]]",
+            required_skills: &[],
         };
         let mut tools = Vec::new();
         let reply = provider

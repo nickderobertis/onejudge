@@ -25,6 +25,7 @@ Config {
     system_prompt: Some(
         "[[fallback-exhausted:codex|quota,claude-code|auth]]",
     ),
+    required_skills: [],
     task: None,
     user: None,
     session: None,

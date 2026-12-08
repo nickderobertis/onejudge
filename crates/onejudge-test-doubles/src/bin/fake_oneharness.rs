@@ -596,6 +596,7 @@ fn base_result(harness_id: &str) -> RunResult {
         error: None,
         overlay_env: std::collections::BTreeMap::new(),
         overlay_timings: None,
+        skills: Vec::new(),
     }
 }
 
@@ -746,6 +747,7 @@ fn write_history(path: &str, results: &[RunResult]) {
             failure_kind: result.failure_kind,
             work: result.work,
             error: None,
+            skills: Vec::new(),
         };
         let line = serde_json::to_string(&HistoryLine::Run(HistoryRunRecord::from_record(&record)))
             .unwrap_or_else(|e| emit_error(&format!("could not serialize a history record: {e}")));
@@ -1888,6 +1890,7 @@ mod engine {
                 // Repeatable, in layering order, as on the real CLI.
                 "--config" => request.config.push(PathBuf::from(value())),
                 "--mock-harness" => request.mock_harness.push(value()),
+                "--require-skill" => request.required_skills.push(value()),
                 "--cwd" => request.cwd = Some(PathBuf::from(value())),
                 "--session" => request.session = Some(value()),
                 "--control" => request.control = true,

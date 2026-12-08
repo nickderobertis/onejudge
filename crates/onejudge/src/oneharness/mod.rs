@@ -17,8 +17,8 @@
 //! onejudge's history default layered beneath it. Scaffold both with `onejudge
 //! init` (which shells out to `oneharness init`).
 //!
-//! It targets **oneharness v0.32.0+**, the first release writing the report
-//! schema the linked core parses. Its `run-started` stream line announces
+//! It targets **oneharness v0.34.0+**, the first release writing the report
+//! schema the linked core parses and accepting `run --require-skill`. Its `run-started` stream line announces
 //! each candidate's history before its events. Older streams remain readable,
 //! but emit no history opening. The CLI also accepts the repeated `run --config`
 //! that layers onejudge's defaults beneath each side's own configuration.
@@ -866,7 +866,6 @@ impl OneharnessProvider {
         on_event: &mut dyn FnMut(HarnessEvent<'_>) -> ControlFlow<()>,
         history: bool,
     ) -> Result<AssistantTurn> {
-        let instructions = skill.instructions;
         let worktree = skill.dir;
         // The turn this reply will be: one past the assistant turns already there.
         let turn = assistant_turns(messages) + 1;
@@ -882,8 +881,7 @@ impl OneharnessProvider {
             let prompt = latest_or_inline(messages, true);
             if self.wants_control(&self.agent) {
                 let spec = labelled(self.mocked(respond_spec(
-                    instructions,
-                    worktree,
+                    skill,
                     Some(name),
                     Some(name),
                     self.stream || history,
@@ -915,8 +913,7 @@ impl OneharnessProvider {
             }
             if let Some(name) = session {
                 let spec = labelled(self.mocked(respond_spec(
-                    instructions,
-                    worktree,
+                    skill,
                     Some(name),
                     Some(name),
                     self.stream || history,
@@ -938,8 +935,7 @@ impl OneharnessProvider {
         // Fresh or fallback call: inline the whole conversation, no `--session`.
         let prompt = latest_or_inline(messages, false);
         let spec = labelled(self.mocked(respond_spec(
-            instructions,
-            worktree,
+            skill,
             None,
             session,
             self.stream || history,
@@ -1583,6 +1579,7 @@ fn assistant_turn(invocation: &Invocation) -> AssistantTurn {
         done: false,
         usage: invocation.usage(),
         events: invocation.events(),
+        skills: invocation.skills(),
     }
 }
 
@@ -1593,8 +1590,7 @@ fn assistant_turn(invocation: &Invocation) -> AssistantTurn {
 /// oneharness's own discovery when there is none.
 #[must_use]
 fn respond_spec(
-    instructions: &str,
-    worktree: &str,
+    skill: &SkillRef<'_>,
     session: Option<&str>,
     history_name: Option<&str>,
     stream: bool,
@@ -1602,8 +1598,8 @@ fn respond_spec(
     prompt: &str,
 ) -> TurnSpec {
     TurnSpec {
-        system: Some(instructions.to_string()),
-        cwd: Some(worktree.to_string()),
+        system: Some(skill.instructions.to_string()),
+        cwd: Some(skill.dir.to_string()),
         // Folded in by `OneharnessProvider::pinned`, which knows the worker config.
         config: Vec::new(),
         // Folded in by `OneharnessProvider::mocked`, which is the one place that
@@ -1621,6 +1617,7 @@ fn respond_spec(
         // ever rides alongside one and is dropped when the session is.
         control: control && session.is_some(),
         mode: None,
+        required_skills: skill.required_skills.to_vec(),
         prompt: prompt.to_string(),
     }
 }
@@ -1661,6 +1658,9 @@ fn judge_side_spec(
         // alongside one and is dropped when the session is.
         control: control && session.is_some(),
         mode: None,
+        // A required skill is the worker's to follow; the judge side is told of
+        // it in its prompt and reads the `SKILL.md` itself.
+        required_skills: Vec::new(),
         prompt: prompt.to_string(),
     }
 }
@@ -1786,6 +1786,10 @@ impl OneharnessProvider {
 }
 
 impl Provider for OneharnessProvider {
+    fn reports_skill_delivery(&self) -> bool {
+        true
+    }
+
     fn reset_telemetry(&self) {
         self.telemetry.borrow_mut().clear();
         self.spawner.reset();
@@ -1976,6 +1980,7 @@ impl Provider for OneharnessProvider {
                 worktree: Some(query.worktree),
                 history_files: &[],
                 artifacts: &[],
+                required_skills: &[],
             },
             self.framing(),
         );
@@ -2214,6 +2219,16 @@ mod tests {
 
     /// The argv a spec renders on the spawning seam, for the assertions below that
     /// are about flags rather than about the spec.
+    /// A worker skill requiring no repository skills.
+    fn skill<'a>(instructions: &'a str, dir: &'a str) -> SkillRef<'a> {
+        SkillRef {
+            name: "skill",
+            dir,
+            instructions,
+            required_skills: &[],
+        }
+    }
+
     fn argv_of(spec: &TurnSpec) -> Vec<String> {
         turn::argv(spec)
     }
@@ -2281,8 +2296,7 @@ mod tests {
 
         // Both parties are mocked: either one alone still bills a model.
         let agent = argv_of(&provider.mocked(respond_spec(
-            "do x",
-            "/work",
+            &skill("do x", "/work"),
             Some("s"),
             Some("s"),
             false,
@@ -2338,8 +2352,7 @@ mod tests {
     #[test]
     fn a_respond_spec_threads_the_session_and_selects_no_harness_or_model() {
         let args = argv_of(&respond_spec(
-            "do x",
-            "/work",
+            &skill("do x", "/work"),
             Some("run-1-skill"),
             Some("run-1-skill"),
             false,
@@ -2359,7 +2372,12 @@ mod tests {
 
         // No session supplied: no `--session`.
         let none = argv_of(&respond_spec(
-            "do x", "/work", None, None, false, false, "p",
+            &skill("do x", "/work"),
+            None,
+            None,
+            false,
+            false,
+            "p",
         ));
         assert!(!none.iter().any(|a| a == "--session"));
     }
@@ -2370,8 +2388,7 @@ mod tests {
         let spec = |provider: &OneharnessProvider| {
             provider
                 .history_spec(&provider.pinned(respond_spec(
-                    "do x",
-                    "/nonexistent/worktree",
+                    &skill("do x", "/nonexistent/worktree"),
                     Some("s"),
                     Some("s"),
                     false,
@@ -2406,7 +2423,14 @@ mod tests {
         // Unset, the worker side names no config of its own.
         let provider = OneharnessProvider::new();
         assert!(provider
-            .pinned(respond_spec("do x", "/w", None, None, false, false, "p"))
+            .pinned(respond_spec(
+                &skill("do x", "/w"),
+                None,
+                None,
+                false,
+                false,
+                "p"
+            ))
             .config
             .is_empty());
     }
@@ -2415,9 +2439,16 @@ mod tests {
     fn control_needs_a_session_to_be_addressed_by() {
         // Asked for without one, the spec drops it rather than asking for a socket
         // nothing can address.
-        let spec = respond_spec("do x", "/work", None, None, false, true, "p");
+        let spec = respond_spec(&skill("do x", "/work"), None, None, false, true, "p");
         assert!(!spec.control);
-        let spec = respond_spec("do x", "/work", Some("s"), Some("s"), false, true, "p");
+        let spec = respond_spec(
+            &skill("do x", "/work"),
+            Some("s"),
+            Some("s"),
+            false,
+            true,
+            "p",
+        );
         assert!(spec.control);
     }
 
@@ -2426,8 +2457,7 @@ mod tests {
         let provider = OneharnessProvider::new().with_streaming(true);
         assert!(provider.stream);
         let agent = respond_spec(
-            "do x",
-            "/work",
+            &skill("do x", "/work"),
             Some("s"),
             Some("s"),
             provider.stream,
@@ -2585,7 +2615,7 @@ mod tests {
         );
         assert_eq!(user.config, [judge]);
         assert_eq!(user.mode, None);
-        let worker = respond_spec("s", "/work", None, None, false, false, "p");
+        let worker = respond_spec(&skill("s", "/work"), None, None, false, false, "p");
         assert_eq!(worker.mode, None);
     }
 
@@ -2754,8 +2784,7 @@ mod tests {
     #[test]
     fn control_rides_the_agent_argv_only_alongside_a_session() {
         let with = argv_of(&respond_spec(
-            "do x",
-            "/work",
+            &skill("do x", "/work"),
             Some("s"),
             Some("s"),
             false,
@@ -2765,8 +2794,7 @@ mod tests {
         assert!(with.iter().any(|a| a == "--control"));
         // Off by default: the argv is byte-identical to a run that never asked.
         let without = argv_of(&respond_spec(
-            "do x",
-            "/work",
+            &skill("do x", "/work"),
             Some("s"),
             Some("s"),
             false,
@@ -2777,8 +2805,7 @@ mod tests {
         // `--control` is addressed by the session name, so dropping the session
         // drops it too rather than sending oneharness an unaddressable ask.
         let sessionless = argv_of(&respond_spec(
-            "do x",
-            "/work",
+            &skill("do x", "/work"),
             None,
             Some("s"),
             false,
@@ -2948,6 +2975,7 @@ mod tests {
             worktree: Some(worktree),
             history_files: &[],
             artifacts: &[],
+            required_skills: &[],
         };
         let supervisor = SupervisorQuery {
             task: "do it",

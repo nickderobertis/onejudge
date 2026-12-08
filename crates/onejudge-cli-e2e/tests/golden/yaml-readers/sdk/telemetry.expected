@@ -25,6 +25,7 @@ Config {
     system_prompt: Some(
         "[[reply:telemetry ready]]",
     ),
+    required_skills: [],
     task: None,
     user: None,
     session: None,

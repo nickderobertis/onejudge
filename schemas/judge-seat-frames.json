@@ -1,9 +1,9 @@
 {
-  "version": "8",
+  "version": "9",
   "description": "onejudge command-provider request frames",
   "schemas": [
     {
-      "id": "agent.onejudge-frame.respond@8",
+      "id": "agent.onejudge-frame.respond@9",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -151,7 +151,7 @@
       }
     },
     {
-      "id": "agent.onejudge-frame.user@8",
+      "id": "agent.onejudge-frame.user@9",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -279,7 +279,7 @@
       }
     },
     {
-      "id": "agent.onejudge-frame.supervisor@8",
+      "id": "agent.onejudge-frame.supervisor@9",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -327,6 +327,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "required_skills": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RequiredSkills"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
@@ -563,12 +573,85 @@
               "kind"
             ],
             "description": "One normalized tool-call / action event the skill took during a turn, lifted\nfrom `oneharness`'s `events` array (its `--events` output). Harness-agnostic,\nso a consumer can inspect shell commands, file edits, and tool uses across any\nharness, not just the final text. `input` is the structured, tool-shaped args\nso a consumer can match on the command string or file path without re-parsing.\n\n`input` is free-form JSON, so `Message`/`Transcript` are `PartialEq` but not\n`Eq`."
+          },
+          "RequiredSkills": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instruction": {
+                "type": "string",
+                "description": "What the judge is asked to do with the skills listed."
+              },
+              "skills": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/RequiredSkill"
+                },
+                "description": "Each skill's name, absolute `SKILL.md` path, sha256, and the delivery\noneharness recorded on each worker turn so far."
+              }
+            },
+            "required": [
+              "instruction",
+              "skills"
+            ],
+            "description": "The repository skills the conversation required of its worker (protocol v9):\nwhat an `oneharness` judge reads as its prompt's `REQUIRED SKILLS` section.\nOmitted from a frame when none are required, so a v8 command sees a\nbyte-identical request."
+          },
+          "RequiredSkill": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name, as the conversation required it."
+              },
+              "skill_md": {
+                "type": "string",
+                "description": "The absolute path of its `SKILL.md`, as\n[`oneharness_core::skills::locate`] found it from the worktree."
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Lowercase hex SHA-256 of that `SKILL.md`'s bytes when it was located."
+              },
+              "deliveries": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/SkillTurnDelivery"
+                },
+                "description": "One record per worker turn that has run, in turn order."
+              }
+            },
+            "required": [
+              "name",
+              "skill_md",
+              "sha256",
+              "deliveries"
+            ],
+            "description": "One repository skill a conversation required of its worker\n([`Conversation::required_skills`](crate::Conversation::required_skills)):\nthe `SKILL.md` it resolved to before the first turn, and how oneharness\nreported delivering it on each worker turn since.\n\nThis is what every judge-side prompt lists, and what\n[`Report::required_skills`] records."
+          },
+          "SkillTurnDelivery": {
+            "type": "object",
+            "properties": {
+              "turn": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0,
+                "description": "1-based assistant-turn index, as\n[`TurnOpened::turn`](crate::TurnOpened::turn)."
+              },
+              "delivery": {
+                "type": "string",
+                "description": "The channel oneharness reported for the candidate that ran: `system`,\n`prompt`, or `session` (the resumed session already held it). The token\nis oneharness's own (`RunResult.skills[].delivery`), passed through."
+              }
+            },
+            "required": [
+              "turn",
+              "delivery"
+            ],
+            "description": "How one worker turn's harness came to hold a [`RequiredSkill`]."
           }
         }
       }
     },
     {
-      "id": "agent.onejudge-frame.judge@8",
+      "id": "agent.onejudge-frame.judge@9",
       "schema": {
         "oneOf": [
           {
@@ -777,11 +860,94 @@
                   "type": "string"
                 },
                 "description": "Caller-named artifacts, resolved against the worktree (protocol v7).\nOmitted when none are named, so a v6 command sees a byte-identical request."
+              },
+              "required_skills": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RequiredSkills"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
               "history_files"
             ]
+          },
+          "RequiredSkills": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instruction": {
+                "type": "string",
+                "description": "What the judge is asked to do with the skills listed."
+              },
+              "skills": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/RequiredSkill"
+                },
+                "description": "Each skill's name, absolute `SKILL.md` path, sha256, and the delivery\noneharness recorded on each worker turn so far."
+              }
+            },
+            "required": [
+              "instruction",
+              "skills"
+            ],
+            "description": "The repository skills the conversation required of its worker (protocol v9):\nwhat an `oneharness` judge reads as its prompt's `REQUIRED SKILLS` section.\nOmitted from a frame when none are required, so a v8 command sees a\nbyte-identical request."
+          },
+          "RequiredSkill": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name, as the conversation required it."
+              },
+              "skill_md": {
+                "type": "string",
+                "description": "The absolute path of its `SKILL.md`, as\n[`oneharness_core::skills::locate`] found it from the worktree."
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Lowercase hex SHA-256 of that `SKILL.md`'s bytes when it was located."
+              },
+              "deliveries": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/SkillTurnDelivery"
+                },
+                "description": "One record per worker turn that has run, in turn order."
+              }
+            },
+            "required": [
+              "name",
+              "skill_md",
+              "sha256",
+              "deliveries"
+            ],
+            "description": "One repository skill a conversation required of its worker\n([`Conversation::required_skills`](crate::Conversation::required_skills)):\nthe `SKILL.md` it resolved to before the first turn, and how oneharness\nreported delivering it on each worker turn since.\n\nThis is what every judge-side prompt lists, and what\n[`Report::required_skills`] records."
+          },
+          "SkillTurnDelivery": {
+            "type": "object",
+            "properties": {
+              "turn": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0,
+                "description": "1-based assistant-turn index, as\n[`TurnOpened::turn`](crate::TurnOpened::turn)."
+              },
+              "delivery": {
+                "type": "string",
+                "description": "The channel oneharness reported for the candidate that ran: `system`,\n`prompt`, or `session` (the resumed session already held it). The token\nis oneharness's own (`RunResult.skills[].delivery`), passed through."
+              }
+            },
+            "required": [
+              "turn",
+              "delivery"
+            ],
+            "description": "How one worker turn's harness came to hold a [`RequiredSkill`]."
           }
         },
         "properties": {
@@ -797,7 +963,7 @@
       }
     },
     {
-      "id": "agent.onejudge-frame.assess@8",
+      "id": "agent.onejudge-frame.assess@9",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -815,6 +981,16 @@
             "items": {
               "$ref": "#/$defs/Message"
             }
+          },
+          "required_skills": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RequiredSkills"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -914,6 +1090,79 @@
               "kind"
             ],
             "description": "One normalized tool-call / action event the skill took during a turn, lifted\nfrom `oneharness`'s `events` array (its `--events` output). Harness-agnostic,\nso a consumer can inspect shell commands, file edits, and tool uses across any\nharness, not just the final text. `input` is the structured, tool-shaped args\nso a consumer can match on the command string or file path without re-parsing.\n\n`input` is free-form JSON, so `Message`/`Transcript` are `PartialEq` but not\n`Eq`."
+          },
+          "RequiredSkills": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instruction": {
+                "type": "string",
+                "description": "What the judge is asked to do with the skills listed."
+              },
+              "skills": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/RequiredSkill"
+                },
+                "description": "Each skill's name, absolute `SKILL.md` path, sha256, and the delivery\noneharness recorded on each worker turn so far."
+              }
+            },
+            "required": [
+              "instruction",
+              "skills"
+            ],
+            "description": "The repository skills the conversation required of its worker (protocol v9):\nwhat an `oneharness` judge reads as its prompt's `REQUIRED SKILLS` section.\nOmitted from a frame when none are required, so a v8 command sees a\nbyte-identical request."
+          },
+          "RequiredSkill": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name, as the conversation required it."
+              },
+              "skill_md": {
+                "type": "string",
+                "description": "The absolute path of its `SKILL.md`, as\n[`oneharness_core::skills::locate`] found it from the worktree."
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Lowercase hex SHA-256 of that `SKILL.md`'s bytes when it was located."
+              },
+              "deliveries": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/SkillTurnDelivery"
+                },
+                "description": "One record per worker turn that has run, in turn order."
+              }
+            },
+            "required": [
+              "name",
+              "skill_md",
+              "sha256",
+              "deliveries"
+            ],
+            "description": "One repository skill a conversation required of its worker\n([`Conversation::required_skills`](crate::Conversation::required_skills)):\nthe `SKILL.md` it resolved to before the first turn, and how oneharness\nreported delivering it on each worker turn since.\n\nThis is what every judge-side prompt lists, and what\n[`Report::required_skills`] records."
+          },
+          "SkillTurnDelivery": {
+            "type": "object",
+            "properties": {
+              "turn": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0,
+                "description": "1-based assistant-turn index, as\n[`TurnOpened::turn`](crate::TurnOpened::turn)."
+              },
+              "delivery": {
+                "type": "string",
+                "description": "The channel oneharness reported for the candidate that ran: `system`,\n`prompt`, or `session` (the resumed session already held it). The token\nis oneharness's own (`RunResult.skills[].delivery`), passed through."
+              }
+            },
+            "required": [
+              "turn",
+              "delivery"
+            ],
+            "description": "How one worker turn's harness came to hold a [`RequiredSkill`]."
           }
         }
       }

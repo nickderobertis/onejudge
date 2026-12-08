@@ -86,17 +86,17 @@ fn fake_oneharness_bin() -> String {
     doubles::fake_oneharness().to_string()
 }
 
-fn assert_supervisor_v8_frames_validate(frames: &[serde_json::Value]) {
+fn assert_supervisor_frames_validate(frames: &[serde_json::Value]) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("schemas/judge-seat-frames.json");
-    let link: onemessagebus::SchemaLink = format!("file://{}@8", path.display()).parse().unwrap();
+    let link: onemessagebus::SchemaLink = format!("file://{}@9", path.display()).parse().unwrap();
     let resolved = onemessagebus::LinkResolver::new(None)
         .resolve(&link, onemessagebus::Freshness::Window)
         .unwrap();
     let mut registry = onemessagebus::Registry::new();
     resolved.bundle().register_into(&mut registry).unwrap();
-    let id = "agent.onejudge-frame.supervisor@8".parse().unwrap();
+    let id = "agent.onejudge-frame.supervisor@9".parse().unwrap();
     for frame in frames {
         registry.check(&id, frame).unwrap();
     }
@@ -429,7 +429,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         )
         .unwrap();
         assert_eq!(frame["turn"], serde_json::json!({"outcome": "taken"}));
-        assert_supervisor_v8_frames_validate(&[frame]);
+        assert_supervisor_frames_validate(&[frame]);
     }
 
     let log = dir.join("protocol-v8-lost.jsonl");
@@ -459,7 +459,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         serde_json::json!({"outcome": "lost", "cause": "quota", "harness": "codex:alternate"})
     );
     assert!(frames[0]["messages"].as_array().unwrap().len() == 1);
-    assert_supervisor_v8_frames_validate(&frames);
+    assert_supervisor_frames_validate(&frames);
 
     let log = dir.join("protocol-v8-exhausted.jsonl");
     let _ = std::fs::remove_file(&log);
@@ -483,7 +483,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         frame["turn"],
         serde_json::json!({"outcome": "lost", "cause": "auth", "harness": "claude-code:backup"})
     );
-    assert_supervisor_v8_frames_validate(&[frame]);
+    assert_supervisor_frames_validate(&[frame]);
 
     let log = dir.join("protocol-v8-status-loss.jsonl");
     let _ = std::fs::remove_file(&log);
@@ -507,7 +507,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         frame["turn"],
         serde_json::json!({"outcome": "lost", "cause": "timeout", "harness": "claude-code"})
     );
-    assert_supervisor_v8_frames_validate(&[frame]);
+    assert_supervisor_frames_validate(&[frame]);
 }
 
 /// The names the protocol-v8 recovery journey holds its scratch at: the
@@ -562,7 +562,7 @@ fn assert_protocol_v8_recovery_frames(frames: &[serde_json::Value]) {
     );
     assert_eq!(frames[1]["turn"], serde_json::json!({"outcome": "taken"}));
     assert_eq!(frames[1]["messages"][1]["content"], "retry now");
-    assert_supervisor_v8_frames_validate(frames);
+    assert_supervisor_frames_validate(frames);
 }
 
 #[test]
@@ -6580,4 +6580,304 @@ fn binary_refuses_a_misplaced_worker_config_before_any_turn() {
     // The same config with nothing misplaced does reach it.
     assert_eq!(run.run(&bare, &[], &[]).status.code(), Some(0));
     assert!(record.exists(), "the record is how a turn would show");
+}
+
+/// One required-skills journey's directory: a worktree that is a repository
+/// root holding `planted` skills, and outside it a oneharness config pinning the
+/// doubled harness, whose every invocation is logged.
+struct RequiredSkills {
+    root: std::path::PathBuf,
+    worktree: std::path::PathBuf,
+}
+
+impl RequiredSkills {
+    fn new(name: &str, planted: &[&str]) -> Self {
+        let root = scratch_path(name);
+        let _ = std::fs::remove_dir_all(&root);
+        let worktree = root.join("worktree");
+        std::fs::create_dir_all(worktree.join(".git")).unwrap();
+        for skill in planted {
+            let dir = worktree.join(".agents").join("skills").join(skill);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), format!("Follow {skill}.\n")).unwrap();
+        }
+        let run = Self { root, worktree };
+        std::fs::write(
+            run.harness_config(),
+            format!(
+                "harnesses = [\"claude-code:pinned\"]\nhistory_dir = {:?}\n\n\
+                 [harness.claude-code]\nbin = {:?}\n\
+                 [harness.claude-code.variant.pinned.env]\n\
+                 ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER = \"pass\"\n\
+                 ONEJUDGE_FAKE_HARNESS_PROMPT_LOG = {:?}\n",
+                run.root.join("history").display().to_string(),
+                doubles::fake_harness(),
+                run.harness_log().display().to_string(),
+            ),
+        )
+        .unwrap();
+        run
+    }
+
+    fn harness_config(&self) -> std::path::PathBuf {
+        self.root.join("oneharness.toml")
+    }
+
+    /// Where the doubled harness logs every invocation: absent until one runs.
+    fn harness_log(&self) -> std::path::PathBuf {
+        self.root.join("harness.jsonl")
+    }
+
+    /// A `kind: oneharness` provider block, indented by `indent`, whose sides
+    /// both run the doubled harness through the linked engine.
+    fn oneharness(&self, indent: &str) -> String {
+        let config = serde_json::to_string(&self.harness_config().display().to_string()).unwrap();
+        format!(
+            "{indent}kind: oneharness\n{indent}worker_config: {config}\n{indent}judge_config: {config}\n"
+        )
+    }
+
+    /// Run the built binary in the worktree over `yaml`, with the host's own
+    /// oneharness configuration kept out of it.
+    fn run(&self, yaml: &str, args: &[&str]) -> std::process::Output {
+        let config = self.root.join("onejudge.yaml");
+        std::fs::write(&config, yaml).unwrap();
+        let mut command = Command::new(onejudge_bin());
+        command
+            .current_dir(&self.worktree)
+            .args(["run", config.to_str().unwrap()])
+            .args(args)
+            .env("XDG_CONFIG_HOME", self.root.join("config-home"))
+            .env("APPDATA", self.root.join("config-home"))
+            .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("HOME", self.root.join("home"));
+        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
+            command.env_remove(key);
+        }
+        command.output().unwrap()
+    }
+}
+
+#[test]
+fn a_required_skill_missing_from_the_worktree_is_a_config_error_naming_every_path_searched() {
+    let run = RequiredSkills::new("required-skill-missing", &["alpha-flow"]);
+    let provider = run.oneharness("  ");
+    let yaml = |required: &str| {
+        format!(
+            "provider:\n{provider}system_prompt: '[[reply:done]]'\ntask: do the work\n\
+             required_skills: {required}\n"
+        )
+    };
+    let output = run.run(&yaml("[alpha-flow, beta-check]"), &[]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("config error"), "{stderr}");
+    assert!(stderr.contains("skill `beta-check`"), "{stderr}");
+    // Each path searched, in the worktree — which is also the repository root,
+    // so the search stops there.
+    let worktree = run.worktree.file_name().unwrap();
+    for root in [".agents", ".claude"] {
+        let searched = Path::new(worktree)
+            .join(root)
+            .join("skills")
+            .join("beta-check")
+            .join("SKILL.md");
+        assert!(
+            stderr.contains(&searched.display().to_string()),
+            "no {} in {stderr}",
+            searched.display()
+        );
+    }
+    assert!(!run.harness_log().exists(), "no turn reached the harness");
+
+    // A name no skill can have is refused the same way, before anything is read.
+    let output = run.run(&yaml("[Not_A_Skill]"), &[]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("config error") && stderr.contains("skill name `Not_A_Skill` is invalid"),
+        "{stderr}"
+    );
+    assert!(!run.harness_log().exists(), "no turn reached the harness");
+
+    // The same config naming only the planted skill does reach it.
+    let output = run.run(&yaml("[alpha-flow]"), &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        run.harness_log().exists(),
+        "the log is how a turn would show"
+    );
+}
+
+#[test]
+fn required_skills_on_a_worker_side_that_cannot_deliver_them_are_refused_before_any_turn() {
+    let run = RequiredSkills::new("required-skill-undeliverable", &["alpha-flow"]);
+    let worker_log = run.root.join("worker.jsonl");
+    let echo = serde_json::to_string(&echo_bin()).unwrap();
+    let record = serde_json::to_string(&format!("[[record:{}]]", worker_log.display())).unwrap();
+    let command = format!("kind: command\n    command: [{echo}, {record}]\n");
+    // A judge entry names only its own config; the worker side is the shape's.
+    let judge = format!(
+        "    kind: oneharness\n    judge_config: {}\n",
+        serde_json::to_string(&run.harness_config().display().to_string()).unwrap()
+    );
+    let body = "system_prompt: '[[reply:done]]'\ntask: do the work\n";
+    let required = "required_skills: [alpha-flow]\n";
+    // Every provider shape whose worker side is not oneharness.
+    let shapes = [
+        (
+            "command",
+            format!("provider:\n  kind: command\n  command: [{echo}, {record}]\n"),
+        ),
+        ("llmlint", "provider:\n  kind: llmlint\n".to_string()),
+        (
+            "split over command",
+            format!("provider:\n  kind: split\n  skill:\n    {command}  judge:\n{judge}"),
+        ),
+        (
+            "split over llmlint",
+            format!("provider:\n  kind: split\n  skill:\n    kind: llmlint\n  judge:\n{judge}"),
+        ),
+    ];
+    for (shape, provider) in &shapes {
+        let output = run.run(&format!("{provider}{body}{required}"), &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{shape}: {stderr}");
+        assert!(stderr.contains("config error"), "{shape}: {stderr}");
+        // A `command` worker is a valid provider that cannot deliver a skill, so
+        // the refusal is the required skills' own; an `llmlint` worker is no
+        // worker at all, and is refused as that.
+        if shape.contains("command") {
+            assert!(
+                stderr.contains("`required_skills`") && stderr.contains("`kind: command`"),
+                "{shape}: {stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains("`llmlint` is a judge and cannot run the worker's turns"),
+                "{shape}: {stderr}"
+            );
+        }
+        assert!(!run.harness_log().exists(), "{shape}: a harness ran");
+        assert!(!worker_log.exists(), "{shape}: the worker ran a turn");
+    }
+    // The flag is refused exactly as the key is.
+    let output = run.run(
+        &format!("{}{body}", shapes[0].1),
+        &["--require-skill", "alpha-flow"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("`required_skills`"));
+    assert!(!worker_log.exists(), "the worker ran a turn");
+
+    // Without required skills, the two shapes with a worker do run — so the
+    // logs above could have shown a turn.
+    for index in [0, 2] {
+        let output = run.run(&format!("{}{body}", shapes[index].1), &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}: {}",
+            shapes[index].0,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(worker_log.exists(), "the record is how a turn would show");
+}
+
+#[test]
+fn a_worker_turn_whose_oneharness_report_carries_no_delivery_record_fails_naming_the_skill() {
+    // The spawned seam, with the double standing in for `oneharness` itself: it
+    // accepts `--require-skill` as the real CLI does and answers a report whose
+    // result records no skill — the run a harness that dropped the skill gives.
+    let run = RequiredSkills::new("required-skill-unrecorded", &["alpha-flow"]);
+    let argv = run.root.join("argv.log");
+    let system = serde_json::to_string(&format!(
+        "[[reply:did the work]][[record-argv:{}]]",
+        argv.display()
+    ))
+    .unwrap();
+    let yaml = format!(
+        "provider:\n  kind: oneharness\n  bin: {}\ntask: do the work\nsystem_prompt: {system}\n\
+         required_skills: [alpha-flow]\n\
+         user:\n  persona: A tester.\n  done_when: the work is done\n  max_turns: 3\n",
+        serde_json::to_string(&fake_oneharness_bin()).unwrap(),
+    );
+    let output = run.run(&yaml, &["--format", "json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("provider error"), "{stderr}");
+    assert!(
+        stderr.contains("worker turn 1 reported no delivery of required skill `alpha-flow`"),
+        "{stderr}"
+    );
+    // The turn did run, asked for the skill, and was the only one: nothing
+    // continued past a turn that could not show the skill reached it.
+    let recorded = std::fs::read_to_string(&argv).unwrap();
+    assert_eq!(recorded.matches("=== argv ===").count(), 1, "{recorded}");
+    assert!(
+        recorded.contains("--require-skill\nalpha-flow\n"),
+        "{recorded}"
+    );
+    // And the failure a programmatic caller reads says the same, classified.
+    let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(failure["error"]["kind"], "protocol", "{failure}");
+}
+
+#[test]
+fn the_require_skill_flag_replaces_the_config_files_list() {
+    let run = RequiredSkills::new("required-skill-flag", &["alpha-flow", "beta-check"]);
+    // The file's list names a skill that is nowhere in the worktree, so it runs
+    // only if the flags replace that list rather than add to it.
+    let yaml = format!(
+        "provider:\n{}system_prompt: '[[reply:done]]'\ntask: do the work\n\
+         required_skills: [alpha-flow, not-planted]\n",
+        run.oneharness("  "),
+    );
+    let output = run.run(&yaml, &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("skill `not-planted`"));
+
+    let output = run.run(
+        &yaml,
+        &[
+            "--require-skill",
+            "beta-check",
+            "--require-skill",
+            "alpha-flow",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: onejudge::Report = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report.schema_version, onejudge::SCHEMA_VERSION);
+    assert_eq!(
+        report
+            .required_skills
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.deliveries.len()))
+            .collect::<Vec<_>>(),
+        // In the flags' order, each delivered on the one worker turn.
+        [("beta-check", 1), ("alpha-flow", 1)]
+    );
+    // With no `done_when`, the skills are still the bar the run was judged on.
+    assert_eq!(report.verdicts.len(), 1, "{:?}", report.verdicts);
+    assert!(
+        report.verdicts[0]
+            .criterion
+            .ends_with(onejudge::REQUIRED_SKILLS_CRITERION),
+        "{}",
+        report.verdicts[0].criterion
+    );
 }

@@ -1,5 +1,5 @@
 {
-  "schema_version": 14,
+  "schema_version": 15,
   "transcript": {
     "messages": [
       {
@@ -81,6 +81,19 @@
             "turn": "1"
           },
           "run_id": "20260929T064026Z-c80a9"
+        }
+      ]
+    }
+  ],
+  "required_skills": [
+    {
+      "name": "commit-style",
+      "skill_md": "/work/repo/.agents/skills/commit-style/SKILL.md",
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "deliveries": [
+        {
+          "turn": 1,
+          "delivery": "system"
         }
       ]
     }
