@@ -1303,6 +1303,13 @@ pub const REQUIRED_SKILLS_PROMPT_MARKER: &str = "REQUIRED SKILLS";
 pub const REQUIRED_SKILLS_CRITERION: &str = "The worker followed each required skill listed \
 under REQUIRED SKILLS wherever its instructions apply to the work it did.";
 
+/// What every judge is told about the skills listed to it: an `oneharness` judge
+/// in its prompt's section, a `command` judge in its frame's `required_skills`.
+pub const REQUIRED_SKILLS_INSTRUCTION: &str =
+    "The worker was required to use each repository skill below for this work, and \
+     oneharness delivered each one into the worker's context. Read each `SKILL.md` before \
+     ruling, and hold the worker to its instructions wherever they apply to the work it did.";
+
 /// The section naming the conversation's required skills. Empty when there are
 /// none, which keeps every prompt's bytes what they were before required skills
 /// existed.
@@ -1310,12 +1317,7 @@ fn required_skills_prompt(skills: &[crate::RequiredSkill]) -> String {
     if skills.is_empty() {
         return String::new();
     }
-    let mut section = format!(
-        "{REQUIRED_SKILLS_PROMPT_MARKER}\n\
-         The worker was required to use each repository skill below for this work, and \
-         oneharness delivered each one into the worker's context. Read each `SKILL.md` before \
-         ruling, and hold the worker to its instructions wherever they apply to the work it did.\n"
-    );
+    let mut section = format!("{REQUIRED_SKILLS_PROMPT_MARKER}\n{REQUIRED_SKILLS_INSTRUCTION}\n");
     for skill in skills {
         let deliveries = if skill.deliveries.is_empty() {
             "(no worker turn has run)".to_string()

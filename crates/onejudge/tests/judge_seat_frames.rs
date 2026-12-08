@@ -1,4 +1,4 @@
-//! Protocol-v8 schema-bundle generation and link-resolution contract tests.
+//! Protocol-v9 schema-bundle generation and link-resolution contract tests.
 #![cfg(feature = "sdk-schema")]
 
 use onejudge::sdk_schema::{frame_bundle_version_allows, judge_seat_frame_bundle};
@@ -26,7 +26,7 @@ fn committed_bundle_is_generated_and_resolves_from_a_pinned_file_link() {
     let generated = serde_json::to_string_pretty(&judge_seat_frame_bundle()).unwrap() + "\n";
     assert_eq!(committed, generated, "regenerate with `cargo run -q -p onejudge --features sdk-schema --example generate_judge_seat_frames > schemas/judge-seat-frames.json`");
 
-    let link: SchemaLink = format!("file://{}@8", path.display()).parse().unwrap();
+    let link: SchemaLink = format!("file://{}@9", path.display()).parse().unwrap();
     let resolved = LinkResolver::new(None)
         .resolve(&link, Freshness::Window)
         .unwrap();
@@ -36,7 +36,7 @@ fn committed_bundle_is_generated_and_resolves_from_a_pinned_file_link() {
         .bundle()
         .schemas()
         .iter()
-        .all(|document| document.id.to_string().ends_with("@8")));
+        .all(|document| document.id.to_string().ends_with("@9")));
 }
 
 #[test]
@@ -77,14 +77,14 @@ fn documentation_frame_versions_and_turn_contract_match_the_generated_schema() {
                         .ok()
                 })
                 .expect("a documented frame id carries a numeric version");
-            assert_eq!(version, 8, "a documented frame id drifted from protocol v8");
+            assert_eq!(version, 9, "a documented frame id drifted from protocol v9");
         }
     }
     assert!(protocol.contains(r#""turn":{"outcome":"taken"}"#));
     let supervisor = judge_seat_frame_bundle()
         .schemas()
         .iter()
-        .find(|document| document.id.to_string() == "agent.onejudge-frame.supervisor@8")
+        .find(|document| document.id.to_string() == "agent.onejudge-frame.supervisor@9")
         .unwrap()
         .schema
         .clone();

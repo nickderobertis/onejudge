@@ -4,8 +4,9 @@
 //! drives and any custom provider a consumer writes. The wire contract is
 //! documented in `docs/protocol.md`.
 //!
-//! Protocol **v8** adds the classified worker-turn outcome to every supervisor
-//! request. Protocol **v7** adds caller-named `artifacts` to the judge request's `evidence`,
+//! Protocol **v9** adds `required_skills` to every judge-side request, omitted
+//! when the conversation required none. Protocol **v8** added the classified
+//! worker-turn outcome to every supervisor request. Protocol **v7** adds caller-named `artifacts` to the judge request's `evidence`,
 //! which **v6** introduced. Protocol **v6** added optional evaluator evidence to judge requests. Protocol **v5** adds `notes` to the supervisor request — the role-addressed
 //! corrections delivered into the run so far, omitted when there are none, so a v4
 //! double sees a byte-identical request. Protocol **v4** added the unified
@@ -31,7 +32,7 @@ use crate::usage::Usage;
 // --- Wire types (the JSON-lines protocol) ---------------------------------
 //
 // Each request frame is its own type, so under `sdk-schema` it generates the schema
-// it is registered under (`frame_schemas`): `agent.onejudge-frame.<op>@8` (the
+// it is registered under (`frame_schemas`): `agent.onejudge-frame.<op>@9` (the
 // `agent.` prefix is the message-bus namespace, not the worker party), the
 // declaration `docs/protocol.md` names. `deny_unknown_fields` and `default` change
 // nothing onejudge writes; they state what a frame admits.
@@ -39,7 +40,7 @@ use crate::usage::Usage;
 /// The protocol version `docs/protocol.md` calls current, and the version every
 /// registered frame schema carries.
 #[cfg(feature = "sdk-schema")]
-pub(crate) const PROTOCOL_VERSION: u32 = 8;
+pub(crate) const PROTOCOL_VERSION: u32 = 9;
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
@@ -61,6 +62,33 @@ struct EvidencePayload<'a> {
     /// Omitted when none are named, so a v6 command sees a byte-identical request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     artifacts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_skills: Option<RequiredSkillsPayload<'a>>,
+}
+
+/// The repository skills the conversation required of its worker (protocol v9):
+/// what an `oneharness` judge reads as its prompt's `REQUIRED SKILLS` section.
+/// Omitted from a frame when none are required, so a v8 command sees a
+/// byte-identical request.
+#[derive(Clone, Copy, Serialize)]
+#[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "sdk-schema", schemars(rename = "RequiredSkills"))]
+#[serde(deny_unknown_fields)]
+struct RequiredSkillsPayload<'a> {
+    /// What the judge is asked to do with the skills listed.
+    instruction: &'a str,
+    /// Each skill's name, absolute `SKILL.md` path, sha256, and the delivery
+    /// oneharness recorded on each worker turn so far.
+    skills: &'a [crate::RequiredSkill],
+}
+
+impl<'a> RequiredSkillsPayload<'a> {
+    fn of(evidence: &EvidenceContext<'a>) -> Option<Self> {
+        (!evidence.required_skills.is_empty()).then_some(Self {
+            instruction: crate::provider::REQUIRED_SKILLS_INSTRUCTION,
+            skills: evidence.required_skills,
+        })
+    }
 }
 
 /// `respond`: run one skill turn.
@@ -104,6 +132,8 @@ struct SupervisorFrame<'a> {
     messages: &'a [Message],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<&'a str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_skills: Option<RequiredSkillsPayload<'a>>,
 }
 
 // The frame's own projection of `note::DeliveredNote`, so protocol v8 stays
@@ -218,6 +248,8 @@ impl<'a> JudgeFrame<'a> {
 struct AssessFrame<'a> {
     prompt: &'a str,
     messages: &'a [Message],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_skills: Option<RequiredSkillsPayload<'a>>,
 }
 
 /// One request, discriminated by its `op`.
@@ -232,7 +264,7 @@ enum Request<'a> {
 }
 
 /// Every request frame's schema, with the id it is registered under:
-/// `agent.onejudge-frame.<op>@8`, the frame type's own document with its `op`
+/// `agent.onejudge-frame.<op>@9`, the frame type's own document with its `op`
 /// pinned to the operation's word.
 #[cfg(feature = "sdk-schema")]
 pub(crate) fn frame_schemas() -> Vec<(onemessagebus::SchemaId, schemars::Schema)> {
@@ -504,13 +536,16 @@ impl Provider for CommandProvider {
         messages: &[Message],
         evidence: EvidenceContext<'_>,
     ) -> Result<JudgeVerdict> {
+        let required_skills = RequiredSkillsPayload::of(&evidence);
         let evidence = (evidence.worktree.is_some()
             || !evidence.history_files.is_empty()
-            || !evidence.artifacts.is_empty())
+            || !evidence.artifacts.is_empty()
+            || required_skills.is_some())
         .then(|| EvidencePayload {
             worktree: evidence.worktree,
             history_files: evidence.history_files,
             artifacts: evidence.resolved_artifacts(),
+            required_skills,
         });
         let payload: JudgePayload = self.call(
             &Request::Judge(JudgeFrame::of(query, messages, evidence)?),
@@ -556,6 +591,17 @@ impl Provider for CommandProvider {
         messages: &[Message],
         session: Option<&str>,
     ) -> Result<SupervisorTurn> {
+        self.supervise_with_evidence(query, messages, session, EvidenceContext::default())
+    }
+
+    fn supervise_with_evidence(
+        &self,
+        query: &SupervisorQuery<'_>,
+        messages: &[Message],
+        session: Option<&str>,
+        evidence: EvidenceContext<'_>,
+    ) -> Result<SupervisorTurn> {
+        let required_skills = RequiredSkillsPayload::of(&evidence);
         // The same bounded re-ask, and the same settle on exhaustion, as the
         // prompt-building seam: the protocol carries no correction field, so the
         // re-ask is the identical request rather than a nudged one.
@@ -571,6 +617,7 @@ impl Provider for CommandProvider {
                     turn: &query.turn,
                     messages,
                     session,
+                    required_skills,
                 }),
                 "supervisor",
             )?;
@@ -643,8 +690,23 @@ impl Provider for CommandProvider {
     }
 
     fn assess(&self, prompt: &str, messages: &[Message]) -> Result<Assessment> {
-        let payload: AssessmentPayload =
-            self.call(&Request::Assess(AssessFrame { prompt, messages }), "assess")?;
+        self.assess_with_evidence(prompt, messages, EvidenceContext::default())
+    }
+
+    fn assess_with_evidence(
+        &self,
+        prompt: &str,
+        messages: &[Message],
+        evidence: EvidenceContext<'_>,
+    ) -> Result<Assessment> {
+        let payload: AssessmentPayload = self.call(
+            &Request::Assess(AssessFrame {
+                prompt,
+                messages,
+                required_skills: RequiredSkillsPayload::of(&evidence),
+            }),
+            "assess",
+        )?;
         if payload.text.trim().is_empty() {
             return Err(Error::provider_classified(
                 "assess",
@@ -714,6 +776,7 @@ mod tests {
                 turn: &TurnOutcome::Taken,
                 messages: &[],
                 session: None,
+                required_skills: None,
             });
             assert_eq!(serde_json::to_string(&frame).unwrap(), v8, "{delivery:?}");
         }
@@ -729,6 +792,7 @@ mod tests {
                 worktree: Some("/repo"),
                 history_files: &histories,
                 artifacts: Vec::new(),
+                required_skills: None,
             }),
         });
         let json = serde_json::to_string(&with).unwrap();
@@ -763,6 +827,7 @@ mod tests {
                 worktree: context.worktree,
                 history_files: context.history_files,
                 artifacts: context.resolved_artifacts(),
+                required_skills: None,
             }),
         });
         let resolved = std::path::Path::new("/repo")
@@ -775,7 +840,7 @@ mod tests {
             serde_json::json!(["/abs/design.md", resolved])
         );
         let docs = include_str!("../../../docs/protocol.md");
-        assert!(docs.contains("**v8** (current)"));
+        assert!(docs.contains("**v9** (current)"));
         assert!(docs.contains("**v7** added `artifacts`"));
         // The documented request is the wire shape, member for member.
         let snippet = docs
@@ -789,6 +854,91 @@ mod tests {
             documented["evidence"].as_object().unwrap().keys().collect();
         members.sort();
         assert_eq!(members, ["artifacts", "history_files", "worktree"]);
+    }
+
+    #[test]
+    fn protocol_v9_judge_side_frames_carry_required_skills_only_when_named() {
+        let skills = [crate::RequiredSkill {
+            name: "run-e2e".into(),
+            skill_md: "/repo/.agents/skills/run-e2e/SKILL.md".into(),
+            sha256: "ab12".into(),
+            deliveries: vec![crate::SkillTurnDelivery {
+                turn: 1,
+                delivery: "system".into(),
+            }],
+        }];
+        let named = EvidenceContext {
+            required_skills: &skills,
+            ..EvidenceContext::default()
+        };
+        let frames = |evidence: &EvidenceContext<'_>| {
+            let required_skills = RequiredSkillsPayload::of(evidence);
+            [
+                serde_json::to_value(Request::Supervisor(SupervisorFrame {
+                    task: "t",
+                    persona: "p",
+                    done_when: None,
+                    worktree: "/repo",
+                    history_name: "h",
+                    notes: Vec::new(),
+                    turn: &TurnOutcome::Taken,
+                    messages: &[],
+                    session: None,
+                    required_skills,
+                }))
+                .unwrap(),
+                serde_json::to_value(Request::Assess(AssessFrame {
+                    prompt: "p",
+                    messages: &[],
+                    required_skills,
+                }))
+                .unwrap(),
+                serde_json::to_value(Request::Judge(JudgeFrame::Boolean {
+                    criterion: "done",
+                    messages: &[],
+                    evidence: required_skills.map(|required_skills| EvidencePayload {
+                        worktree: None,
+                        history_files: &[],
+                        artifacts: Vec::new(),
+                        required_skills: Some(required_skills),
+                    }),
+                }))
+                .unwrap(),
+            ]
+        };
+        let expected = serde_json::json!({
+            "instruction": crate::provider::REQUIRED_SKILLS_INSTRUCTION,
+            "skills": [{
+                "name": "run-e2e",
+                "skill_md": "/repo/.agents/skills/run-e2e/SKILL.md",
+                "sha256": "ab12",
+                "deliveries": [{"turn": 1, "delivery": "system"}],
+            }],
+        });
+        let [supervisor, assess, judge] = frames(&named);
+        assert_eq!(supervisor["required_skills"], expected);
+        assert_eq!(assess["required_skills"], expected);
+        assert_eq!(judge["evidence"]["required_skills"], expected);
+        for frame in frames(&EvidenceContext::default()) {
+            assert!(!frame.to_string().contains("required_skills"), "{frame}");
+        }
+        // The documented member is the wire shape, member for member.
+        let docs = include_str!("../../../docs/protocol.md");
+        let snippet = docs
+            .lines()
+            .find(|line| line.contains("\"op\":\"assess\"") && line.contains("required_skills"))
+            .expect("protocol.md shows an assess request carrying required skills");
+        let documented: serde_json::Value = serde_json::from_str(snippet).unwrap();
+        let members = |value: &serde_json::Value| {
+            let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(members(&documented["required_skills"]), members(&expected));
+        assert_eq!(
+            members(&documented["required_skills"]["skills"][0]),
+            members(&expected["skills"][0])
+        );
     }
 
     #[test]

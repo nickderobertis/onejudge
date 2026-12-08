@@ -11,7 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use onejudge::cli::{exit_code, run_plan, Config, Format, Plan};
-use onejudge::{REQUIRED_SKILLS_CRITERION, REQUIRED_SKILLS_PROMPT_MARKER};
+use onejudge::{
+    Role, REQUIRED_SKILLS_CRITERION, REQUIRED_SKILLS_INSTRUCTION, REQUIRED_SKILLS_PROMPT_MARKER,
+};
 use onejudge_test_doubles::{self as doubles, support};
 
 /// The two skills every journey requires: where each lives under the worktree,
@@ -135,6 +137,48 @@ impl Sandbox {
             log = self.root.join("evaluated.log").display(),
         );
         Config::from_yaml(&yaml).unwrap().into_plan().unwrap()
+    }
+
+    /// The same worker, judged by a `split` panel that models nothing: a
+    /// `command` judge that records every frame it is sent, and an `llmlint`
+    /// judge whose every run records its argv.
+    fn split_plan(&self, required: &[&str]) -> Plan {
+        std::env::set_var("ONEJUDGE_FAKE_LLMLINT_ARGV", self.llmlint_argv());
+        // JSON-quoted so a Windows path's backslashes survive the YAML scalar.
+        let record =
+            serde_json::to_string(&format!("[[record:{}]]", self.frames().display())).unwrap();
+        let yaml = format!(
+            "provider:\n  kind: split\n  skill:\n    kind: oneharness\n    worker_config: {config:?}\n  \
+             judges:\n    - kind: command\n      label: scripted\n      command: [{echo:?}, {record}]\n    \
+             - kind: llmlint\n      label: lint\n      bin: {llmlint:?}\n\
+             skill: {skill:?}\nrequired_skills: {required:?}\n\
+             task: do the work\nsession: required-skills-split\n\
+             user:\n  persona: a reviewer\n  done_when: {DONE_WHEN:?}\n  max_turns: 2\n  \
+             settle_on_noop: false\n\
+             assessment: assess the work\n",
+            config = self.harness_config().display().to_string(),
+            echo = doubles::echo_provider(),
+            llmlint = doubles::fake_llmlint(),
+            skill = self.worktree.display().to_string(),
+        );
+        Config::from_yaml(&yaml).unwrap().into_plan().unwrap()
+    }
+
+    fn frames(&self) -> PathBuf {
+        self.root.join("command-judge-frames.jsonl")
+    }
+
+    fn llmlint_argv(&self) -> PathBuf {
+        self.root.join("llmlint-argv.jsonl")
+    }
+
+    /// Every frame the `command` judge was sent, in order.
+    fn command_judge_frames(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.frames())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     /// Every request a worker turn started the harness with: its argv, and the
@@ -321,5 +365,123 @@ fn a_conversation_requiring_no_skills_sends_none_and_records_none_on_both_seams(
             assert!(!prompt.contains(REQUIRED_SKILLS_CRITERION), "{prompt}");
         }
         assert_eq!(summary.report.verdicts[0].criterion, DONE_WHEN);
+    }
+}
+
+/// The `required_skills` member of a command judge's frame: at the top of a
+/// `supervisor` or `assess` request, inside a `judge` request's `evidence`.
+fn frame_skills(frame: &serde_json::Value) -> &serde_json::Value {
+    if frame["op"] == "judge" {
+        &frame["evidence"]["required_skills"]
+    } else {
+        &frame["required_skills"]
+    }
+}
+
+#[test]
+fn a_split_panels_command_judge_is_sent_the_required_skills_in_every_frame_and_its_llmlint_judge_still_runs(
+) {
+    let sandbox = Sandbox::new("required-skills-split");
+    let summary = run_plan(
+        sandbox.split_plan(&["alpha-flow", "beta-check"]),
+        Format::Json,
+        &mut |_| {},
+    )
+    .unwrap();
+    let report = &summary.report;
+    assert_eq!(report.transcript.assistant_turns(), 2);
+    assert_eq!(sandbox.worker_requests().len(), 2);
+
+    // The command judge reads frames, not a prompt: each one it was sent — every
+    // supervisor decision, the completion judgment, the assessment — carries the
+    // instruction and both skills as the report records them, with the
+    // deliveries of exactly the worker turns that frame's transcript holds.
+    let frames = sandbox.command_judge_frames();
+    let ops: Vec<&str> = frames.iter().map(|f| f["op"].as_str().unwrap()).collect();
+    assert_eq!(
+        ops.iter().filter(|op| **op == "judge").count(),
+        1,
+        "{ops:?}"
+    );
+    assert_eq!(
+        ops.iter().filter(|op| **op == "assess").count(),
+        1,
+        "{ops:?}"
+    );
+    assert!(ops.contains(&"supervisor"), "{ops:?}");
+    for frame in &frames {
+        let op = frame["op"].as_str().unwrap();
+        let skills = frame_skills(frame);
+        assert_eq!(skills["instruction"], REQUIRED_SKILLS_INSTRUCTION, "{op}");
+        let turns = frame["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == serde_json::json!(Role::Assistant))
+            .count();
+        assert!(turns >= 1, "{op}: {frame}");
+        let delivered: Vec<_> = [(1, "system"), (2, "session")][..turns]
+            .iter()
+            .map(|(turn, delivery)| serde_json::json!({"turn": turn, "delivery": delivery}))
+            .collect();
+        let listed = skills["skills"].as_array().unwrap();
+        assert_eq!(listed.len(), 2, "{op}: {skills}");
+        for (sent, (recorded, (skill, _, _, sha256))) in
+            listed.iter().zip(report.required_skills.iter().zip(SKILLS))
+        {
+            assert_eq!(sent["name"], skill, "{op}");
+            let skill_md = sent["skill_md"].as_str().unwrap();
+            assert!(Path::new(skill_md).is_absolute(), "{op}: {skill_md}");
+            assert_eq!(skill_md, recorded.skill_md, "{op}");
+            assert!(same_dir(skill_md, &sandbox.skill_md(skill)), "{op}");
+            assert_eq!(sent["sha256"], sha256, "{op}");
+            assert_eq!(sent["deliveries"], serde_json::json!(delivered), "{op}");
+        }
+        // The clause rides the criterion the frame already carries.
+        let composed = format!("{DONE_WHEN}\n\n{REQUIRED_SKILLS_CRITERION}");
+        match op {
+            "supervisor" => assert_eq!(frame["done_when"], composed),
+            "judge" => assert_eq!(frame["criterion"], composed),
+            _ => {}
+        }
+    }
+    // The turn cap ends the run after the second worker turn, so the supervisor
+    // decided once; the completion judgment is sent both turns' deliveries.
+    let judgment = frames.iter().find(|f| f["op"] == "judge").unwrap();
+    assert_eq!(
+        frame_skills(judgment)["skills"][0]["deliveries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{judgment}"
+    );
+
+    // The llmlint judge has no prompt and no criterion to carry them: a run
+    // naming required skills still lints, with the argv it always had.
+    let lints = std::fs::read_to_string(sandbox.llmlint_argv()).unwrap();
+    assert!(
+        lints.lines().any(|line| line.contains("\"lint\"")),
+        "{lints}"
+    );
+    for (skill, ..) in SKILLS {
+        assert!(!lints.contains(skill), "{lints}");
+    }
+}
+
+#[test]
+fn a_split_panels_command_judge_is_sent_no_required_skills_member_when_none_are_named() {
+    let sandbox = Sandbox::new("required-skills-split-none");
+    let summary = run_plan(sandbox.split_plan(&[]), Format::Json, &mut |_| {}).unwrap();
+    assert!(summary.report.required_skills.is_empty());
+    let frames = sandbox.command_judge_frames();
+    assert!(frames.iter().any(|f| f["op"] == "supervisor"));
+    assert!(frames.iter().any(|f| f["op"] == "judge"));
+    assert!(frames.iter().any(|f| f["op"] == "assess"));
+    for frame in &frames {
+        assert!(!frame.to_string().contains("required_skills"), "{frame}");
+        if frame["op"] == "supervisor" {
+            assert_eq!(frame["done_when"], DONE_WHEN);
+        }
     }
 }

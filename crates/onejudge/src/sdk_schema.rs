@@ -38,7 +38,7 @@ pub struct SdkSchemaBundle {
     /// array of these, one per configured side, in order.
     pub side_compaction: Schema,
     /// The command-provider request frames (`docs/protocol.md`), one per operation,
-    /// keyed by the id each is registered under: `agent.onejudge-frame.<op>@8`.
+    /// keyed by the id each is registered under: `agent.onejudge-frame.<op>@9`.
     pub frames: BTreeMap<String, Schema>,
 }
 

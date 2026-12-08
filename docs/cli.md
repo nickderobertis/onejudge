@@ -439,18 +439,28 @@ Empty, the default, changes nothing: every prompt is byte for byte what it was.
   delivers each `SKILL.md` into the harness's context. After each turn the
   candidate that ran must report a delivery record for every required skill; a
   turn that reports none fails the run with a provider error naming the skill.
-- **The judge.** Every judge-side prompt an `oneharness` judge is handed — the
-  per-turn supervisor, the final completion judgment, a `--judge-only` run and
-  the assessment — gains one `REQUIRED SKILLS` section listing each skill's
-  name, its absolute `SKILL.md` path and sha256, and the delivery recorded on
-  each worker turn so far, and telling the judge to read each `SKILL.md` before
-  ruling. The completion criterion gains one clause: the worker followed each
-  listed required skill wherever its instructions apply to the work it did.
+- **The judge.** Every judge-side call — the per-turn supervisor, the final
+  completion judgment, a `--judge-only` run and the assessment — tells the judge
+  each skill's name, its absolute `SKILL.md` path and sha256, and the delivery
+  recorded on each worker turn so far, and tells it to read each `SKILL.md`
+  before ruling. The completion criterion gains one clause: the worker followed
+  each listed required skill wherever its instructions apply to the work it did.
   With no `done_when`, that clause is added to "The original task is complete."
-  and is judged at the end like a configured criterion. A `command` judge of a
-  `split` is handed the clause in its frame's criterion but not the section,
-  which its frames do not carry; an `llmlint` judge runs its own rules and is
-  shown neither.
+  and is judged at the end like a configured criterion. How it arrives depends
+  on the judge's kind, including each judge of a `split`:
+
+  | judge `kind` | the skill list and instruction | the clause |
+  |--------------|--------------------------------|------------|
+  | `oneharness` | one `REQUIRED SKILLS` section in every prompt | in the criterion the prompt states |
+  | `command` | a `required_skills` member on every `supervisor`, `judge` and `assess` frame ([protocol.md](protocol.md#required-skills-v9), protocol v9) | in the frame's `done_when` / `criterion` |
+  | `llmlint` | not told | not told |
+
+  An `llmlint` judge is the limit: it has no prompt and is handed no criterion —
+  its verdict is one `llmlint lint` run over the tree, by its own rules — so
+  nothing it is given can carry the skills, and it does not rule on whether the
+  worker followed them. A run that requires skills is not refused for holding
+  one; give the panel an `oneharness` or `command` judge to hold the worker to
+  them.
 - **The report** records each skill under `required_skills`
   ([contract.md](contract.md)).
 

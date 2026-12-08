@@ -17,8 +17,12 @@ report line. See [streaming.md](streaming.md). The two are independent — a
 
 ## Protocol version
 
-**v8** (current) — adds the required `turn` outcome to every `supervisor`
-request. **v7** added `artifacts` to a `judge` request's `evidence`: the files
+**v9** (current) — adds `required_skills` to every judge-side request: the
+`supervisor` and `assess` requests carry it as a member of their own, a `judge`
+request inside its `evidence` (see [Required skills](#required-skills-v9)). It
+is omitted when the conversation required none, so a v8 command sees a
+byte-identical request and needs no change. **v8** added the required `turn`
+outcome to every `supervisor` request. **v7** added `artifacts` to a `judge` request's `evidence`: the files
 and directories the caller named for the evaluator to read directly (the
 simulated user's `artifacts`, `user.artifacts` on the CLI), each resolved against
 the worktree. They may be untracked or gitignored, which `git_status` and
@@ -39,17 +43,17 @@ it). v1 carried `platform`/`model` on `respond` and `model` on `user`/`judge`.
 ## Schemas
 
 **The schemas are the declaration of the request frames**; the prose and examples
-below describe them. Each frame is registered as `agent.onejudge-frame.<op>@8` —
+below describe them. Each frame is registered as `agent.onejudge-frame.<op>@9` —
 the version is the protocol version — generated from the type `CommandProvider`
 writes it with:
 
 | op | schema id |
 | --- | --- |
-| `respond` | `agent.onejudge-frame.respond@8` |
-| `user` | `agent.onejudge-frame.user@8` |
-| `supervisor` | `agent.onejudge-frame.supervisor@8` |
-| `judge` | `agent.onejudge-frame.judge@8` |
-| `assess` | `agent.onejudge-frame.assess@8` |
+| `respond` | `agent.onejudge-frame.respond@9` |
+| `user` | `agent.onejudge-frame.user@9` |
+| `supervisor` | `agent.onejudge-frame.supervisor@9` |
+| `judge` | `agent.onejudge-frame.judge@9` |
+| `assess` | `agent.onejudge-frame.assess@9` |
 
 The `agent.` prefix of each id is the message-bus namespace, kept for
 compatibility; it does not name the worker party, and frames for every party
@@ -60,7 +64,7 @@ them in a `onemessagebus` registry, and the SDK schema bundle carries them under
 `frames`. The committed schema-link bundle is
 `schemas/judge-seat-frames.json`. Releases publish it at
 `https://raw.githubusercontent.com/nickderobertis/onejudge/v<release>/schemas/judge-seat-frames.json@<protocol>`;
-for v8, consumers pin the URL with `@8`.
+for v9, consumers pin the URL with `@9`.
 
 ## `respond` — run one skill turn
 
@@ -147,7 +151,7 @@ as instructions to itself:
 `delivered_to` is which party was handed it, and the two differ whenever a note
 reached whichever party happened to be live. A note's `delivery` — whether it may
 interrupt a live turn — is never written here: it is spent once the note has been
-delivered, so the frame stays exactly v8 whatever a note's delivery was. See
+delivered, so the frame is the same whatever a note's delivery was. See
 [notes.md](notes.md).
 
 `turn` reports the classified outcome of the worker invocation this decision
@@ -254,3 +258,26 @@ Response:
 - `value` is a boolean for a `boolean` query and a number for a `numeric` one;
   onejudge type-checks it against the requested `kind`.
 - `reason` (optional) is the one-sentence justification.
+
+## Required skills (v9)
+
+When the conversation names `required_skills` ([cli.md](cli.md#required-skills)),
+every judge-side request tells the command which repository skills the worker
+was required to use — the same facts an `oneharness` judge reads in its prompt's
+`REQUIRED SKILLS` section. `supervisor` and `assess` carry the member at the top
+of the request; `judge` carries it as `evidence.required_skills`:
+
+```json
+{"op":"assess","prompt":"Identify useful follow-up work.","messages":[],"required_skills":{"instruction":"The worker was required to use each repository skill below for this work, and oneharness delivered each one into the worker's context. Read each `SKILL.md` before ruling, and hold the worker to its instructions wherever they apply to the work it did.","skills":[{"name":"run-e2e","skill_md":"/repo/.agents/skills/run-e2e/SKILL.md","sha256":"9f2c…","deliveries":[{"turn":1,"delivery":"system"},{"turn":2,"delivery":"session"}]}]}}
+```
+
+- `instruction` is what the judge is asked to do with the list: read each
+  `SKILL.md` before ruling and hold the worker to it.
+- `skills[]` names each skill, the absolute path of the `SKILL.md` it resolved
+  to, that file's `sha256`, and `deliveries` — how oneharness reported
+  delivering it on each worker turn so far (empty before any worker turn, as in a
+  judge-only run).
+- The criterion the request already carries (`done_when`, or a `judge`
+  request's `criterion` for the completion judgment) includes the clause that
+  the worker followed each required skill, composed by onejudge.
+- The member is omitted when no skill is required.

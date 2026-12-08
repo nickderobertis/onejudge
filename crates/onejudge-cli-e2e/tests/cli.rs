@@ -86,17 +86,17 @@ fn fake_oneharness_bin() -> String {
     doubles::fake_oneharness().to_string()
 }
 
-fn assert_supervisor_v8_frames_validate(frames: &[serde_json::Value]) {
+fn assert_supervisor_frames_validate(frames: &[serde_json::Value]) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("schemas/judge-seat-frames.json");
-    let link: onemessagebus::SchemaLink = format!("file://{}@8", path.display()).parse().unwrap();
+    let link: onemessagebus::SchemaLink = format!("file://{}@9", path.display()).parse().unwrap();
     let resolved = onemessagebus::LinkResolver::new(None)
         .resolve(&link, onemessagebus::Freshness::Window)
         .unwrap();
     let mut registry = onemessagebus::Registry::new();
     resolved.bundle().register_into(&mut registry).unwrap();
-    let id = "agent.onejudge-frame.supervisor@8".parse().unwrap();
+    let id = "agent.onejudge-frame.supervisor@9".parse().unwrap();
     for frame in frames {
         registry.check(&id, frame).unwrap();
     }
@@ -429,7 +429,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         )
         .unwrap();
         assert_eq!(frame["turn"], serde_json::json!({"outcome": "taken"}));
-        assert_supervisor_v8_frames_validate(&[frame]);
+        assert_supervisor_frames_validate(&[frame]);
     }
 
     let log = dir.join("protocol-v8-lost.jsonl");
@@ -459,7 +459,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         serde_json::json!({"outcome": "lost", "cause": "quota", "harness": "codex:alternate"})
     );
     assert!(frames[0]["messages"].as_array().unwrap().len() == 1);
-    assert_supervisor_v8_frames_validate(&frames);
+    assert_supervisor_frames_validate(&frames);
 
     let log = dir.join("protocol-v8-exhausted.jsonl");
     let _ = std::fs::remove_file(&log);
@@ -483,7 +483,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         frame["turn"],
         serde_json::json!({"outcome": "lost", "cause": "auth", "harness": "claude-code:backup"})
     );
-    assert_supervisor_v8_frames_validate(&[frame]);
+    assert_supervisor_frames_validate(&[frame]);
 
     let log = dir.join("protocol-v8-status-loss.jsonl");
     let _ = std::fs::remove_file(&log);
@@ -507,7 +507,7 @@ fn protocol_v8_reports_taken_and_lost_turns_to_a_command_supervisor() {
         frame["turn"],
         serde_json::json!({"outcome": "lost", "cause": "timeout", "harness": "claude-code"})
     );
-    assert_supervisor_v8_frames_validate(&[frame]);
+    assert_supervisor_frames_validate(&[frame]);
 }
 
 /// The names the protocol-v8 recovery journey holds its scratch at: the
@@ -562,7 +562,7 @@ fn assert_protocol_v8_recovery_frames(frames: &[serde_json::Value]) {
     );
     assert_eq!(frames[1]["turn"], serde_json::json!({"outcome": "taken"}));
     assert_eq!(frames[1]["messages"][1]["content"], "retry now");
-    assert_supervisor_v8_frames_validate(frames);
+    assert_supervisor_frames_validate(frames);
 }
 
 #[test]

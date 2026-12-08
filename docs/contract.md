@@ -329,7 +329,7 @@ named JSON Schema roots:
 - `side_compaction`: one side's outcome as `onejudge compact` prints it, in the
   JSON array of one per configured side ([idle-compact.md](idle-compact.md#the-outcome));
 - `frames`: the command-provider request frames, one per operation, keyed by the
-  id each is registered under — `agent.onejudge-frame.<op>@8` for `respond`,
+  id each is registered under — `agent.onejudge-frame.<op>@9` for `respond`,
   `user`, `supervisor`, `judge` and `assess` (the `agent.` prefix is the
   message-bus namespace, kept for compatibility, not the worker party). They are the declaration of the
   frames, and `sdk_schema::register_frames` registers them in a `onemessagebus`
@@ -363,8 +363,8 @@ version 1 holding that one id, generated from `Note` itself and held to the type
 `just check-note-schema`. What onejudge does *not* own is the channel: `Notes` and
 `NoteInbox` are the bus core's generic `Sender` and `Inbox` over these shapes. The
 one field a `supervisor` request leaves out is a note's optional `delivery`, which
-routes it to a live turn and is spent once it is delivered — so that frame stays
-protocol v8.
+routes it to a live turn and is spent once it is delivered — so that frame is
+the same whatever a note's delivery was.
 
 The example below is a **copy** of that declaration, kept so a reader of this page
 sees the shape; `tests/contract.rs` reads it through the declaration, so a copy that
