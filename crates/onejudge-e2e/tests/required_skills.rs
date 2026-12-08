@@ -124,17 +124,21 @@ impl Sandbox {
         } else {
             String::new()
         };
+        // Debug-quoted whole, so a Windows path's backslashes survive the YAML scalar.
+        let task = format!(
+            "do the work [[artifact-evaluator:{}]][[artifact-supervisor-turns:2]]",
+            self.root.join("evaluated.log").display()
+        );
         let yaml = format!(
             "provider:\n  kind: oneharness\n{bin}  worker_config: {config:?}\n  judge_config: {config:?}\n\
              skill: {skill:?}\nrequired_skills: {required:?}\n\
-             task: \"do the work [[artifact-evaluator:{log}]][[artifact-supervisor-turns:2]]\"\n\
+             task: {task:?}\n\
              session: required-skills\n\
              user:\n  persona: a reviewer\n  done_when: {DONE_WHEN:?}\n  max_turns: 3\n  \
              settle_on_noop: false\n\
              assessment: assess the work\n",
             config = self.harness_config().display().to_string(),
             skill = self.worktree.display().to_string(),
-            log = self.root.join("evaluated.log").display(),
         );
         Config::from_yaml(&yaml).unwrap().into_plan().unwrap()
     }
