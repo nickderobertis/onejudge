@@ -288,6 +288,23 @@ class OneJudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(raised.exception.failure)
         self.assertIn("config error", raised.exception.stderr)
 
+    async def test_required_skills_pass_the_generated_contract_and_reach_the_cli(self) -> None:
+        """The SDK accepts `required_skills` and hands it over; the CLI rules on it."""
+        config = command_config()
+        config["required_skills"] = ["run-e2e"]
+        with self.assertRaises(OneJudgeProcessError) as raised:
+            await OneJudge(executable=str(BINARY)).run(config, "go")
+        # A `command` worker cannot deliver a skill, so onejudge itself refuses the
+        # key it was handed: the SDK neither dropped it nor refused it first.
+        self.assertEqual(raised.exception.returncode, 2)
+        self.assertIn("`required_skills`", raised.exception.stderr)
+        with self.assertRaises(ContractError):
+            # A deliberately invalid value: skills are a list of names.
+            await OneJudge(executable="definitely-not-started").run(
+                {"required_skills": "run-e2e"},
+                "go",
+            )
+
     async def test_version_four_report_without_telemetry_remains_compatible(self) -> None:
         """An upgraded SDK accepts and exposes no telemetry for a v4 report."""
         client = OneJudge(
