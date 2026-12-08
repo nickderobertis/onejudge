@@ -2359,6 +2359,7 @@ fn an_llmlint_run_that_exits_with_any_other_code_is_the_same_classified_error() 
                 worktree: Some("/skills/demo"),
                 history_files: &[],
                 artifacts: &[],
+                required_skills: &[],
             },
         )
         .unwrap_err();
@@ -2432,6 +2433,7 @@ fn an_llmlint_judge_refuses_every_operation_a_lint_run_cannot_answer() {
         name: "demo",
         dir: "/skills/demo",
         instructions: "Be helpful.",
+        required_skills: &[],
     };
     let invalid = |err: onejudge::Error| {
         assert!(matches!(err, onejudge::Error::Invalid(_)), "{err}");
@@ -2458,6 +2460,7 @@ fn an_llmlint_judge_refuses_every_operation_a_lint_run_cannot_answer() {
                     worktree: Some("/skills/demo"),
                     history_files: &[],
                     artifacts: &[],
+                    required_skills: &[],
                 },
             )
             .unwrap_err(),
@@ -4161,6 +4164,7 @@ fn pinned_claude_read_only_mapping_has_no_shell_or_command_capability() {
                 worktree: Some(dir.to_str().unwrap()),
                 history_files: &[],
                 artifacts: &[],
+                required_skills: &[],
             },
         )
         .expect("the real oneharness Claude argv must carry exactly the read-only allowlist");

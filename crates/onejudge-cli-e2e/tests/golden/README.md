@@ -66,3 +66,5 @@ host file, saying so in its first comment: employer and organization names, the
 home directory and a private checkout path are replaced with placeholders, every
 other byte kept. The expectations were read from the redacted copies, so add a
 document the same way: redact it, then record what that release reads from it.
+Each config expectation has since gained the one line a later top-level key adds
+to every `Config`'s `{:#?}` — `required_skills: []`, empty in every document here.

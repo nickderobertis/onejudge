@@ -546,13 +546,22 @@ pub enum Undelivered {
 /// Composed once and read at **both** judging sites — the per-turn supervisor
 /// decision and the authoritative re-judge against the finished transcript — so a
 /// note that bound a criterion cannot be invisible to the verdict that decides
-/// whether the work is done. On a run where no note bound anything,
-/// [`Criteria::rendered`] returns the configured criterion byte for byte.
+/// whether the work is done. On a run where no note bound anything and the
+/// conversation required no skills, [`Criteria::rendered`] returns the configured
+/// criterion byte for byte.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Criteria {
     configured: Option<String>,
     bound: Vec<Criterion>,
+    /// Whether the conversation required skills of its worker, which adds
+    /// [`REQUIRED_SKILLS_CRITERION`](crate::REQUIRED_SKILLS_CRITERION).
+    required_skills: bool,
 }
+
+/// What the required-skills clause is added to when no criterion was configured:
+/// the clause alone would read as the whole bar, and following a skill is never
+/// all a task asks.
+const UNCONFIGURED_WITH_REQUIRED_SKILLS: &str = "The original task is complete.";
 
 /// The framing the bound criteria are rendered under.
 ///
@@ -581,20 +590,42 @@ impl Criteria {
                 .iter()
                 .filter_map(|d| d.note.criterion.clone())
                 .collect(),
+            required_skills: false,
         }
+    }
+
+    /// Hold the worker to the conversation's required skills when `required`:
+    /// the configured criterion gains
+    /// [`REQUIRED_SKILLS_CRITERION`](crate::REQUIRED_SKILLS_CRITERION) as one more
+    /// clause. `false` — a conversation naming none — changes nothing.
+    #[must_use]
+    pub fn requiring_skills(mut self, required: bool) -> Self {
+        self.required_skills = required;
+        self
     }
 
     /// What both judging sites ask.
     ///
-    /// `None` only when there was no configured criterion and no note has bound
-    /// one.
+    /// `None` only when there was no configured criterion, no note has bound
+    /// one, and the conversation required no skills.
     #[must_use]
     pub fn rendered(&self) -> Option<String> {
+        let configured = if self.required_skills {
+            Some(format!(
+                "{}\n\n{}",
+                self.configured
+                    .as_deref()
+                    .unwrap_or(UNCONFIGURED_WITH_REQUIRED_SKILLS),
+                crate::REQUIRED_SKILLS_CRITERION
+            ))
+        } else {
+            self.configured.clone()
+        };
         if self.bound.is_empty() {
-            return self.configured.clone();
+            return configured;
         }
         let mut out = String::new();
-        if let Some(configured) = &self.configured {
+        if let Some(configured) = &configured {
             out.push_str(configured);
             out.push_str("\n\n");
         }

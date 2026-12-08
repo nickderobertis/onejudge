@@ -46,6 +46,22 @@ pub struct Config {
     /// comes **first** and the skill's body is appended after it.
     #[serde(default)]
     pub system_prompt: Option<String>,
+    /// Repository skills, by name, the worker must use: each is delivered into
+    /// every worker turn by oneharness (`oneharness run --require-skill`), every
+    /// judge-side prompt names its `SKILL.md` for the judge to read, and the
+    /// completion criterion holds the worker to following it. Each is located
+    /// when the run starts, from the worktree — `.agents/skills/<name>/SKILL.md`
+    /// then `.claude/skills/<name>/SKILL.md`, in that directory and each one
+    /// above it up to the repository root. A skill that is not found, or a
+    /// provider whose worker side is not `kind: oneharness`, is a config error
+    /// before any turn. Replaced by `--require-skill`.
+    ///
+    /// Not `skill:`, which names one directory whose `SKILL.md` body *is* the
+    /// worker's system prompt and which no judge is told of; and not a split
+    /// provider's `skill:` side, which names the backend that runs the worker.
+    /// Both are unchanged, and any of the three may be set together.
+    #[serde(default)]
+    pub required_skills: Vec<String>,
     /// The task to drive to completion. May instead be supplied by `--task`
     /// (`-` reads stdin); required by the time the plan is built.
     #[serde(default)]
@@ -311,6 +327,9 @@ pub struct Overrides {
     /// `--artifact` (repeatable) / `ONEJUDGE_ARTIFACTS` (entries separated by the
     /// platform path-list separator, as `PATH` is). Replaces `user.artifacts`.
     pub artifacts: Option<Vec<String>>,
+    /// `--require-skill` (repeatable). Replaces `required_skills`. It has no
+    /// environment variable.
+    pub required_skills: Option<Vec<String>>,
     /// `--session` / `ONEJUDGE_SESSION`.
     pub session: Option<String>,
     /// `--provider` / `ONEJUDGE_PROVIDER` (override just the backend kind).
@@ -327,7 +346,8 @@ impl Overrides {
     /// The env surface mirrors the flags one-for-one: `ONEJUDGE_<FLAG>` in
     /// upper-snake-case (`--judge-config` → `ONEJUDGE_JUDGE_CONFIG`, and so on),
     /// except that the repeatable `--artifact` reads its whole list from
-    /// `ONEJUDGE_ARTIFACTS`, split like `PATH`.
+    /// `ONEJUDGE_ARTIFACTS`, split like `PATH`, and `--require-skill` has no
+    /// variable at all.
     ///
     /// # Errors
     /// [`CliError::Config`] if `ONEJUDGE_MAX_TURNS` is not a non-negative integer
@@ -371,6 +391,7 @@ impl Overrides {
                     .map(|path| path.to_string_lossy().into_owned())
                     .collect()
             }),
+            required_skills: None,
             session: get("ONEJUDGE_SESSION"),
             provider_kind,
         })
@@ -401,9 +422,13 @@ impl Config {
             done_when,
             max_turns,
             artifacts,
+            required_skills,
             session,
             provider_kind,
         } = overrides;
+        if let Some(required_skills) = required_skills {
+            self.required_skills = required_skills;
+        }
         if judge_config.is_some() {
             self.provider.judge_config = judge_config;
         }
@@ -504,6 +529,7 @@ impl Config {
             }
             None => (Conversation::single_turn(skill, task), None),
         };
+        let conversation = conversation.with_required_skills(self.required_skills);
 
         let evals = self
             .evals
@@ -1009,6 +1035,16 @@ impl ProviderSpec {
             ProviderSpec::Command { .. } => ProviderKind::Command,
             ProviderSpec::Split { .. } => ProviderKind::Split,
             ProviderSpec::Llmlint { .. } => ProviderKind::Llmlint,
+        }
+    }
+
+    /// The kind of the backend that runs the worker's turns: a `split`'s
+    /// `skill:` side, else this backend itself.
+    #[must_use]
+    pub fn worker_kind(&self) -> ProviderKind {
+        match self {
+            ProviderSpec::Split { skill, .. } => skill.worker_kind(),
+            other => other.kind(),
         }
     }
 }

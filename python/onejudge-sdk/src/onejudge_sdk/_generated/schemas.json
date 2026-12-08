@@ -2923,6 +2923,37 @@
         },
         "type": "object"
       },
+      "RequiredSkill": {
+        "description": "One repository skill a conversation required of its worker\n([`Conversation::required_skills`](crate::Conversation::required_skills)):\nthe `SKILL.md` it resolved to before the first turn, and how oneharness\nreported delivering it on each worker turn since.\n\nThis is what every judge-side prompt lists, and what\n[`Report::required_skills`] records.",
+        "properties": {
+          "deliveries": {
+            "description": "One record per worker turn that has run, in turn order.",
+            "items": {
+              "$ref": "#/$defs/SkillTurnDelivery"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "The skill's name, as the conversation required it.",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256 of that `SKILL.md`'s bytes when it was located.",
+            "type": "string"
+          },
+          "skill_md": {
+            "description": "The absolute path of its `SKILL.md`, as\n[`oneharness_core::skills::locate`] found it from the worktree.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "skill_md",
+          "sha256",
+          "deliveries"
+        ],
+        "type": "object"
+      },
       "Role": {
         "description": "Who produced a message.",
         "oneOf": [
@@ -2992,6 +3023,26 @@
           "turn_index",
           "started_at",
           "finished_at"
+        ],
+        "type": "object"
+      },
+      "SkillTurnDelivery": {
+        "description": "How one worker turn's harness came to hold a [`RequiredSkill`].",
+        "properties": {
+          "delivery": {
+            "description": "The channel oneharness reported for the candidate that ran: `system`,\n`prompt`, or `session` (the resumed session already held it). The token\nis oneharness's own (`RunResult.skills[].delivery`), passed through.",
+            "type": "string"
+          },
+          "turn": {
+            "description": "1-based assistant-turn index, as\n[`TurnOpened::turn`](crate::TurnOpened::turn).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn",
+          "delivery"
         ],
         "type": "object"
       },
@@ -3261,6 +3312,13 @@
         "description": "Every process the run spawned, and the embedder-owned group a\n[`SpawnHook`](crate::SpawnHook) placed each one in.\n\nThis is the machine-readable form of what an in-process embedder observes\nthrough the hook, so `onejudge run --format json` reports it too. A record\nwhose `group` is absent is not grouped \u2014 onejudge never names a group it did\nnot observe a hook create.",
         "items": {
           "$ref": "#/$defs/SpawnedProcess"
+        },
+        "type": "array"
+      },
+      "required_skills": {
+        "description": "Each repository skill the conversation required of its worker, in the\norder it named them, with the delivery oneharness reported on each worker\nturn. Omitted when empty \u2014 a conversation naming no required skills.",
+        "items": {
+          "$ref": "#/$defs/RequiredSkill"
         },
         "type": "array"
       },
@@ -3696,6 +3754,14 @@
       "provider": {
         "$ref": "#/$defs/ProviderConfig",
         "description": "Which backend runs the harness (and judges / plays the user).\n\nHarness/model **selection** is no longer a onejudge concern: the worker\nside uses oneharness's discovered `oneharness.toml`, or exactly the\n`provider.worker_config` file when one is named, and the judge side uses\nthe `provider.judge_config` file (default `oneharness.judge.toml`).\nScaffold both with `onejudge init`."
+      },
+      "required_skills": {
+        "default": [],
+        "description": "Repository skills, by name, the worker must use: each is delivered into\nevery worker turn by oneharness (`oneharness run --require-skill`), every\njudge-side prompt names its `SKILL.md` for the judge to read, and the\ncompletion criterion holds the worker to following it. Each is located\nwhen the run starts, from the worktree \u2014 `.agents/skills/<name>/SKILL.md`\nthen `.claude/skills/<name>/SKILL.md`, in that directory and each one\nabove it up to the repository root. A skill that is not found, or a\nprovider whose worker side is not `kind: oneharness`, is a config error\nbefore any turn. Replaced by `--require-skill`.\n\nNot `skill:`, which names one directory whose `SKILL.md` body *is* the\nworker's system prompt and which no judge is told of; and not a split\nprovider's `skill:` side, which names the backend that runs the worker.\nBoth are unchanged, and any of the three may be set together.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "session": {
         "default": null,

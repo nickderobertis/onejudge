@@ -27,6 +27,7 @@ Config {
     system_prompt: Some(
         "[[reply:streamed]][[event:git commit -m fix]][[stream-wait:/tmp/onejudge-sdk-stream-fvh_fu23/release.marker]]",
     ),
+    required_skills: [],
     task: None,
     user: None,
     session: None,

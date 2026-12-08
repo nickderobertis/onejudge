@@ -9,7 +9,7 @@ and re-export, so onejudge — not its consumers — owns the shape of a judged 
 
 ```jsonc
 {
-  "schema_version": 14,                 // bump on any wire change
+  "schema_version": 15,                 // bump on any wire change
   "transcript": {
     "messages": [
       { "role": "user", "content": "commit the fix" },
@@ -46,6 +46,12 @@ and re-export, so onejudge — not its consumers — owns the shape of a judged 
           "labels": { "judge": "lint", "session": "run-1", "turn": "1" }, // omitted unless the judge's run was labelled (llmlint)
           "run_id": "20260929T064026Z-c80a9" }                               // omitted unless llmlint named its history record
       ] }
+  ],
+  "required_skills": [                  // omitted when empty: the conversation required none (see below)
+    { "name": "commit-style",
+      "skill_md": "/work/repo/.agents/skills/commit-style/SKILL.md",  // absolute, as located before the first turn
+      "sha256": "9f86d081…",                                          // of that file's bytes, then
+      "deliveries": [ { "turn": 1, "delivery": "system" } ] }         // one per worker turn that ran
   ],
   "usage": {                            // omitted when nothing reported
     "input_tokens": 12, "output_tokens": 3,
@@ -267,6 +273,23 @@ The same label rides
 `processes[].judge`, set only by a panel of **more than one** judge; a panel of
 one writes exactly the records a bare provider writes.
 
+## `required_skills` — the skills the worker was held to
+
+**v15** added `required_skills`: one entry per repository skill the conversation
+required of its worker (`required_skills:` / `--require-skill`,
+[cli.md](cli.md#required-skills)), in the order it named them and once each.
+`name` is the skill as required; `skill_md` and `sha256` are the absolute path
+and the lowercase hex SHA-256 of the `SKILL.md`
+`oneharness_core::skills::locate` found from the worktree **before the first
+turn** — what every judge-side prompt named. `deliveries` holds one
+`{turn, delivery}` per worker turn that ran, in turn order: `turn` is the 1-based
+assistant-turn index, and `delivery` is the channel oneharness reported for the
+candidate that ran, passed through as its own token (`system`, `prompt`, or
+`session` when the resumed session already held the skill). A judge-only run,
+which runs no worker turn, records each skill with no deliveries. The key is
+omitted when the conversation required none, so every such report is unchanged
+beyond its `schema_version`.
+
 ## `processes` — what the run spawned, and who owns its group
 
 `group` is present **only** when an in-process embedder's
@@ -278,8 +301,8 @@ its records carry pids and no group.
 ## Versioning and the drift gate
 
 The wire form is pinned by a canonical serialized example
-(`crates/onejudge/tests/golden/report.example-v14.json`) and its generated JSON
-Schema (`crates/onejudge/tests/golden/report.schema-v14.json`), both checked by
+(`crates/onejudge/tests/golden/report.example-v15.json`) and its generated JSON
+Schema (`crates/onejudge/tests/golden/report.schema-v15.json`), both checked by
 `tests/contract.rs`. Any change to the serialized shape — a renamed field, a new
 key, a changed default — fails that test, so it can only land as a **deliberate**
 edit that also bumps `SCHEMA_VERSION` and updates both goldens. Downstream SDKs
@@ -361,7 +384,7 @@ attribution for. So `onejudge run --format json` writes a versioned
 
 ```jsonc
 {
-  "schema_version": 14,
+  "schema_version": 15,
   "error": { "message": "run failed: provider error (supervise[command]): …", "kind": "protocol" },
   "telemetry": { /* as above, including `attribution` */ },
   "processes": [ /* what the failed run had already spawned, as below */ ],

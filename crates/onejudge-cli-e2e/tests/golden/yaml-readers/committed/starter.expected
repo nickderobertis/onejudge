@@ -27,6 +27,7 @@ Config {
     system_prompt: Some(
         "You are a senior engineer. Complete the task and keep tests green.\n",
     ),
+    required_skills: [],
     task: Some(
         "Describe the task to complete here.",
     ),

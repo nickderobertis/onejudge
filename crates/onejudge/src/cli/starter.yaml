@@ -68,6 +68,17 @@ provider:
 system_prompt: |              # extra system-prompt text (used alone, or with a skill)
   You are a senior engineer. Complete the task and keep tests green.
 
+# required_skills: [run-e2e]  # repository skills, by NAME, the worker must use: located when
+#                             # the run starts from the worktree (.agents/skills/<name>/SKILL.md,
+#                             # then .claude/skills/<name>/SKILL.md, up to the repository root),
+#                             # delivered into every worker turn by oneharness, named to the
+#                             # judge side to read, and added to the completion criterion. A
+#                             # skill not found, or a worker side that is not kind: oneharness,
+#                             # is a config error before any turn. Not `skill:` above (one
+#                             # directory whose body IS the system prompt, which no judge is
+#                             # told of) and not a split provider's `skill:` side (the backend
+#                             # that runs the worker). Replaced by --require-skill; no env var
+
 task: "Describe the task to complete here."
 
 user:                         # one unified supervisor call decides done or supplies the next message

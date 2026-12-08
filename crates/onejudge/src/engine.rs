@@ -22,7 +22,7 @@ use crate::provider::{
     Assessment, AssistantTurn, EvidenceContext, JudgeKind, JudgeQuery, JudgeVerdict, Provider,
     SkillRef, SupervisorOutcome, SupervisorQuery, TurnOutcome,
 };
-use crate::report::{Decision, JudgedTurn, NamedVerdict, Report};
+use crate::report::{Decision, JudgedTurn, NamedVerdict, Report, RequiredSkill};
 use crate::spawn::SpawnedProcess;
 use crate::telemetry::{aggregate, Telemetry};
 use crate::transcript::{Message, Role, ToolEvent, Transcript};
@@ -158,11 +158,12 @@ impl Skill {
         }
     }
 
-    fn as_ref(&self) -> SkillRef<'_> {
+    fn as_ref<'a>(&'a self, required_skills: &'a [String]) -> SkillRef<'a> {
         SkillRef {
             name: &self.name,
             dir: &self.dir,
             instructions: &self.instructions,
+            required_skills,
         }
     }
 }
@@ -229,6 +230,16 @@ pub struct Conversation {
     pub input: String,
     /// The simulated user; `None` for a single-turn conversation.
     pub user: Option<SimulatedUser>,
+    /// Repository skills, by name, the worker must be given on every turn and
+    /// the judge side holds it to. Each is located from the skill's working
+    /// directory with [`oneharness_core::skills::locate`] before the first turn;
+    /// one that is not found, or a provider that cannot report delivering them,
+    /// refuses the run before any turn. Empty — the default — changes nothing.
+    ///
+    /// Not the skill under test ([`Conversation::skill`]), whose body is the
+    /// worker's system prompt: these are skills the *repository* keeps, which
+    /// oneharness delivers beside whatever system prompt the worker has.
+    pub required_skills: Vec<String>,
 }
 
 impl Conversation {
@@ -238,6 +249,7 @@ impl Conversation {
             skill,
             input: input.into(),
             user: None,
+            required_skills: Vec::new(),
         }
     }
 
@@ -247,8 +259,46 @@ impl Conversation {
             skill,
             input: input.into(),
             user: Some(user),
+            required_skills: Vec::new(),
         }
     }
+
+    /// Require these repository skills of the worker (builder style). See
+    /// [`Conversation::required_skills`].
+    #[must_use]
+    pub fn with_required_skills(
+        mut self,
+        names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.required_skills = names.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+/// Locate each of `names` from `worktree` with
+/// [`oneharness_core::skills::locate`] — the lookup oneharness itself delivers a
+/// required skill by — once each, in the order first named.
+///
+/// # Errors
+/// [`Error::Invalid`] for the first skill that cannot be found, naming it and
+/// every path searched (or the name rule it breaks, or the file that could not
+/// be read).
+pub fn locate_required_skills(worktree: &str, names: &[String]) -> Result<Vec<RequiredSkill>> {
+    let mut seen = std::collections::BTreeSet::new();
+    names
+        .iter()
+        .filter(|name| seen.insert(name.as_str()))
+        .map(|name| {
+            oneharness_core::skills::locate(std::path::Path::new(worktree), name)
+                .map(|located| RequiredSkill {
+                    name: located.name,
+                    skill_md: located.skill_md.display().to_string(),
+                    sha256: located.sha256,
+                    deliveries: Vec::new(),
+                })
+                .map_err(|e| Error::Invalid(format!("required skill: {e}")))
+        })
+        .collect()
 }
 
 /// Engine settings: the loop's own concerns — the default turn cap and the
@@ -402,6 +452,9 @@ pub struct Outcome {
     /// supervisor turn, in turn order. Empty for a bare provider, which records no
     /// per-judge decision.
     pub judge_decisions: Vec<JudgedTurn>,
+    /// Each skill the conversation required of its worker, with the delivery
+    /// recorded on each worker turn. Empty when it required none.
+    pub required_skills: Vec<RequiredSkill>,
 }
 
 impl Outcome {
@@ -426,6 +479,7 @@ impl Outcome {
         report.telemetry = self.telemetry;
         report.processes = self.processes;
         report.judge_decisions = self.judge_decisions;
+        report.required_skills = self.required_skills;
         report = report.with_control(&self.control);
         report = report.with_supervisor_control(&self.supervisor_control);
         match assessment {
@@ -454,6 +508,9 @@ pub struct Engine<'a> {
     /// The artifacts the last run's simulated user named, for the judgements
     /// scored against its transcript afterwards.
     artifacts: RefCell<Vec<String>>,
+    /// The skills the last run required of its worker, as located before its
+    /// first turn, with every delivery recorded since.
+    required: RefCell<Vec<RequiredSkill>>,
     /// Every judge's decision on every supervisor turn so far, drained from the
     /// provider after each supervisor call — kept on the engine like telemetry,
     /// so a run that fails on a judge still reports what each judge said.
@@ -651,6 +708,7 @@ impl<'a> Engine<'a> {
             conversed: Cell::new(false),
             worktree: RefCell::new(None),
             artifacts: RefCell::new(Vec::new()),
+            required: RefCell::new(Vec::new()),
             judge_decisions: RefCell::new(Vec::new()),
         }
     }
@@ -678,7 +736,74 @@ impl<'a> Engine<'a> {
     /// renders `configured` byte for byte.
     #[must_use]
     pub fn criteria(&self, configured: Option<&str>) -> Criteria {
-        Criteria::compose(configured, &self.delivered_notes())
+        self.compose(configured, &self.delivered_notes())
+    }
+
+    /// [`Engine::criteria`] over notes already in hand: the one place the
+    /// required-skills clause joins the criterion, so no judging site can ask
+    /// without it.
+    fn compose(&self, configured: Option<&str>, delivered: &[DeliveredNote]) -> Criteria {
+        Criteria::compose(configured, delivered)
+            .requiring_skills(!self.required.borrow().is_empty())
+    }
+
+    /// The skills the last run required of its worker, with every delivery
+    /// recorded so far — kept on the engine so a run that failed still reports
+    /// them.
+    #[must_use]
+    pub fn required_skills(&self) -> Vec<RequiredSkill> {
+        self.required.borrow().clone()
+    }
+
+    /// Locate the conversation's required skills before any turn runs, and
+    /// refuse a provider that could not prove it delivered them.
+    fn require_skills(&self, conversation: &Conversation) -> Result<()> {
+        self.required.borrow_mut().clear();
+        if conversation.required_skills.is_empty() {
+            return Ok(());
+        }
+        if !self.provider.reports_skill_delivery() {
+            return Err(Error::Invalid(
+                "required skills need a worker provider that runs through oneharness and \
+                 reports their delivery; this provider cannot"
+                    .into(),
+            ));
+        }
+        *self.required.borrow_mut() =
+            locate_required_skills(&conversation.skill.dir, &conversation.required_skills)?;
+        Ok(())
+    }
+
+    /// Record what a finished worker turn reported delivering, under `turn`.
+    ///
+    /// # Errors
+    /// A [`ProviderErrorKind::Protocol`](crate::ProviderErrorKind::Protocol)
+    /// provider error naming the first required skill the turn's harness
+    /// reported no delivery for: a turn never continues on the assumption that
+    /// a skill nobody recorded was there.
+    fn record_skill_deliveries(
+        &self,
+        turn: usize,
+        reported: &[crate::SkillDelivery],
+    ) -> Result<()> {
+        for skill in self.required.borrow_mut().iter_mut() {
+            let Some(record) = reported.iter().find(|r| r.name == skill.name) else {
+                return Err(Error::provider_classified(
+                    "respond",
+                    format!(
+                        "worker turn {turn} reported no delivery of required skill `{}`: the \
+                         harness that ran it must record every required skill it was given",
+                        skill.name
+                    ),
+                    crate::ProviderErrorKind::Protocol,
+                ));
+            };
+            skill.deliveries.push(crate::SkillTurnDelivery {
+                turn,
+                delivery: record.delivery.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// Every note delivered into this run so far, in delivery order.
@@ -931,7 +1056,14 @@ impl<'a> Engine<'a> {
             .map(|u| u.artifacts.clone())
             .unwrap_or_default();
         self.judge_decisions.borrow_mut().clear();
-        let skill = conversation.skill.as_ref();
+        self.require_skills(conversation)?;
+        let required_names: Vec<String> = self
+            .required
+            .borrow()
+            .iter()
+            .map(|skill| skill.name.clone())
+            .collect();
+        let skill = conversation.skill.as_ref(&required_names);
         let max_turns = conversation
             .user
             .as_ref()
@@ -1082,9 +1214,10 @@ impl<'a> Engine<'a> {
                         return Err(error);
                     }
                     let delivered = self.delivered_notes();
-                    let criteria = Criteria::compose(user.done_when.as_deref(), &delivered);
+                    let criteria = self.compose(user.done_when.as_deref(), &delivered);
                     let rendered = criteria.rendered();
                     let history_files = self.history_files();
+                    let required = self.required_skills();
                     let decision = self.provider.supervise_with_evidence(
                         &SupervisorQuery {
                             task: &conversation.input,
@@ -1102,6 +1235,7 @@ impl<'a> Engine<'a> {
                             worktree: Some(&conversation.skill.dir),
                             history_files: &history_files,
                             artifacts: &user.artifacts,
+                            required_skills: &required,
                         },
                     );
                     let _ = self.record_judge_decisions(turn_index);
@@ -1161,7 +1295,13 @@ impl<'a> Engine<'a> {
                 done: skill_done,
                 usage,
                 events,
+                skills,
             } = turn;
+            // A sink that stopped the turn is handed what there is; a turn that
+            // ran to its end must have recorded every required skill.
+            if !broke {
+                self.record_skill_deliveries(turn_index, &skills)?;
+            }
             if let Some(u) = &usage {
                 totals.add(u);
             }
@@ -1276,9 +1416,10 @@ impl<'a> Engine<'a> {
             let mut turn_usage: Option<Usage> = None;
             let decision = loop {
                 let delivered = self.delivered_notes();
-                let criteria = Criteria::compose(user.done_when.as_deref(), &delivered);
+                let criteria = self.compose(user.done_when.as_deref(), &delivered);
                 let rendered = criteria.rendered();
                 let history_files = self.history_files();
+                let required = self.required_skills();
                 let watch = self.watch(
                     Party::Supervisor,
                     &user_session,
@@ -1301,6 +1442,7 @@ impl<'a> Engine<'a> {
                         worktree: Some(&conversation.skill.dir),
                         history_files: &history_files,
                         artifacts: &user.artifacts,
+                        required_skills: &required,
                     };
                     if !streaming {
                         return self.provider.supervise_with_evidence(
@@ -1472,6 +1614,8 @@ impl<'a> Engine<'a> {
         let artifacts = user.map(|u| u.artifacts.clone()).unwrap_or_default();
         *self.artifacts.borrow_mut() = artifacts.clone();
         self.judge_decisions.borrow_mut().clear();
+        self.require_skills(conversation)?;
+        let required = self.required_skills();
 
         // The material stands where a worker's reply would, answering the task.
         let mut transcript = Transcript::from_input(&conversation.input);
@@ -1482,8 +1626,9 @@ impl<'a> Engine<'a> {
         let user_session = self.supervisor_session();
         let persona = user.map_or(JUDGE_ONLY_PERSONA, |u| u.persona.as_str());
         let delivered = self.delivered_notes();
-        let rendered =
-            Criteria::compose(user.and_then(|u| u.done_when.as_deref()), &delivered).rendered();
+        let rendered = self
+            .compose(user.and_then(|u| u.done_when.as_deref()), &delivered)
+            .rendered();
 
         let started_at = observed_at();
         if on_observation(&Observation::TurnOpened(TurnOpened {
@@ -1510,6 +1655,7 @@ impl<'a> Engine<'a> {
             worktree: Some(&conversation.skill.dir),
             history_files: &[],
             artifacts: &artifacts,
+            required_skills: &required,
         };
         let mut history_stopped = false;
         self.provider.set_judged_file(Some(&placed.file));
@@ -1664,6 +1810,7 @@ impl<'a> Engine<'a> {
             control: self.provider.control(),
             supervisor_control: self.provider.supervisor_control(),
             judge_decisions: self.judge_decisions(),
+            required_skills: self.required_skills(),
         }
     }
 
@@ -1755,6 +1902,7 @@ impl<'a> Engine<'a> {
         self.scope_history();
         let histories = self.history_files();
         let artifacts = self.artifacts.borrow();
+        let required = self.required.borrow();
         let worktree = self.worktree.borrow();
         self.provider.judge_with_evidence(
             &query,
@@ -1763,6 +1911,7 @@ impl<'a> Engine<'a> {
                 worktree: worktree.as_deref(),
                 history_files: &histories,
                 artifacts: &artifacts,
+                required_skills: &required,
             },
         )
     }
@@ -1803,6 +1952,7 @@ impl<'a> Engine<'a> {
         self.scope_history();
         let histories = self.history_files();
         let artifacts = self.artifacts.borrow();
+        let required = self.required.borrow();
         let worktree = self.worktree.borrow();
         self.provider.judge_with_evidence(
             &query,
@@ -1811,6 +1961,7 @@ impl<'a> Engine<'a> {
                 worktree: worktree.as_deref(),
                 history_files: &histories,
                 artifacts: &artifacts,
+                required_skills: &required,
             },
         )
     }
@@ -1824,6 +1975,7 @@ impl<'a> Engine<'a> {
         self.scope_history();
         let histories = self.history_files();
         let artifacts = self.artifacts.borrow();
+        let required = self.required.borrow();
         let worktree = self.worktree.borrow();
         self.provider.assess_with_evidence(
             prompt,
@@ -1832,6 +1984,7 @@ impl<'a> Engine<'a> {
                 worktree: worktree.as_deref(),
                 history_files: &histories,
                 artifacts: &artifacts,
+                required_skills: &required,
             },
         )
     }
@@ -2994,6 +3147,7 @@ mod tests {
                     ..Usage::default()
                 }),
                 events: vec![],
+                skills: Vec::new(),
             }],
             user: vec![],
             judge: vec![],
@@ -3023,6 +3177,7 @@ mod tests {
                     index: 0,
                     tool_call_id: None,
                 }],
+                skills: Vec::new(),
             }],
             user: vec![],
             judge: vec![],

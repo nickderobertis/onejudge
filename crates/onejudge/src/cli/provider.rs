@@ -173,6 +173,14 @@ fn abilities_of(kind: ProviderKind) -> JudgeAbilities {
 }
 
 impl Provider for AnyProvider {
+    fn reports_skill_delivery(&self) -> bool {
+        match self {
+            AnyProvider::Oneharness(provider) => provider.reports_skill_delivery(),
+            AnyProvider::Split { skill, .. } => skill.reports_skill_delivery(),
+            AnyProvider::Command(_) | AnyProvider::Llmlint(_) => false,
+        }
+    }
+
     fn supervises_lost_turns(&self) -> bool {
         match self {
             AnyProvider::Command(provider) => provider.supervises_lost_turns(),

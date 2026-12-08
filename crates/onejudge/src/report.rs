@@ -45,10 +45,12 @@ use crate::usage::Usage;
 /// and `events` on each [`JudgeDecision`] and the optional `posture` on
 /// `telemetry.attribution` — the permission mode an evaluator judge ran under and
 /// the configuration layer that set it, and the tool events a judge that asked for
-/// them produced deciding.
+/// them produced deciding; `15` added `required_skills` — each repository skill
+/// the conversation required of its worker, the `SKILL.md` it resolved to, and
+/// the channel oneharness delivered it through on each worker turn.
 ///
 /// [`JudgePanel`]: crate::JudgePanel
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// The skip predicate for a field that is always serialized but must not be
 /// *required* of a document being read. Used by [`Report::control`]; see the
@@ -150,6 +152,40 @@ pub struct JudgedTurn {
     pub decisions: Vec<JudgeDecision>,
 }
 
+/// One repository skill a conversation required of its worker
+/// ([`Conversation::required_skills`](crate::Conversation::required_skills)):
+/// the `SKILL.md` it resolved to before the first turn, and how oneharness
+/// reported delivering it on each worker turn since.
+///
+/// This is what every judge-side prompt lists, and what
+/// [`Report::required_skills`] records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
+pub struct RequiredSkill {
+    /// The skill's name, as the conversation required it.
+    pub name: String,
+    /// The absolute path of its `SKILL.md`, as
+    /// [`oneharness_core::skills::locate`] found it from the worktree.
+    pub skill_md: String,
+    /// Lowercase hex SHA-256 of that `SKILL.md`'s bytes when it was located.
+    pub sha256: String,
+    /// One record per worker turn that has run, in turn order.
+    pub deliveries: Vec<SkillTurnDelivery>,
+}
+
+/// How one worker turn's harness came to hold a [`RequiredSkill`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
+pub struct SkillTurnDelivery {
+    /// 1-based assistant-turn index, as
+    /// [`TurnOpened::turn`](crate::TurnOpened::turn).
+    pub turn: usize,
+    /// The channel oneharness reported for the candidate that ran: `system`,
+    /// `prompt`, or `session` (the resumed session already held it). The token
+    /// is oneharness's own (`RunResult.skills[].delivery`), passed through.
+    pub delivery: String,
+}
+
 /// A judge verdict paired with the criterion it scored and the kind of
 /// judgement, so a serialized report is self-describing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,6 +249,11 @@ pub struct Report {
     /// records no per-judge decision, and nothing is synthesized for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judge_decisions: Vec<JudgedTurn>,
+    /// Each repository skill the conversation required of its worker, in the
+    /// order it named them, with the delivery oneharness reported on each worker
+    /// turn. Omitted when empty — a conversation naming no required skills.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_skills: Vec<RequiredSkill>,
     /// Aggregated usage across every provider call (`None` if nothing reported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
@@ -290,6 +331,7 @@ impl Report {
             completion_reason: None,
             settled_reason: None,
             judge_decisions: Vec::new(),
+            required_skills: Vec::new(),
             usage,
             telemetry: None,
             processes: Vec::new(),

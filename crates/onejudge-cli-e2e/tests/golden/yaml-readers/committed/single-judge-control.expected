@@ -73,6 +73,7 @@ Config {
     system_prompt: Some(
         "[[reply:on it]][[control-store:/tmp/agent-store]]",
     ),
+    required_skills: [],
     task: Some(
         "start the long job",
     ),

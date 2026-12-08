@@ -59,7 +59,7 @@ side runs under oneharness's discovered `oneharness.toml` — or, when
 simulated-user side runs under a separately-named config (`provider.judge_config`,
 default `oneharness.judge.toml`, passed as `oneharness run --config <path>`).
 `onejudge init` scaffolds all three by shelling out to `oneharness init` (needs
-oneharness **0.32.0+**): it runs `oneharness init oneharness.toml` and `oneharness
+oneharness **0.34.0+**): it runs `oneharness init oneharness.toml` and `oneharness
 init oneharness.judge.toml`, then writes the loop-only `onejudge.yaml`. Pass
 `--oneharness-bin <path>` if `oneharness` is not on `PATH`, and `--force` to
 overwrite existing files. To change the harness or model, edit those `.toml`
@@ -80,6 +80,7 @@ file, which beats the built-in default**:
 | `--done-when` | `ONEJUDGE_DONE_WHEN` | the completion condition |
 | `--max-turns` | `ONEJUDGE_MAX_TURNS` | the assistant-turn cap |
 | `--artifact` (repeatable) | `ONEJUDGE_ARTIFACTS` (separated like `PATH`: `:` on unix, `;` on Windows) | replaces `user.artifacts`, the files/directories the judge side reads directly |
+| `--require-skill` (repeatable) | — | replaces `required_skills`, the repository skills the worker must use ([required skills](#required-skills)) |
 | `--session` | `ONEJUDGE_SESSION` | the caller-owned session name (default `onejudge`); every party's history is named after it ([finding each party's turns](#finding-each-partys-turns)) |
 | `--provider` | `ONEJUDGE_PROVIDER` | just the backend kind (`oneharness`/`command`/`split`; `llmlint` is a judge entry only and is refused here) |
 | `--format` | — | `text` (default; `human` is an alias) or `json` |
@@ -89,7 +90,8 @@ file, which beats the built-in default**:
 | `--judge-input` (`-` = stdin) | — | the material a `--judge-only` run judges: a file's path, or `-` for stdin; needs `--judge-only` |
 
 Each `ONEJUDGE_*` variable is the flag name in upper-snake-case, except that the
-repeatable `--artifact` takes its whole list from the plural `ONEJUDGE_ARTIFACTS`.
+repeatable `--artifact` takes its whole list from the plural `ONEJUDGE_ARTIFACTS`
+and `--require-skill` has no variable at all.
 An empty value
 is treated as unset. Like the flags, they are validated at the boundary: a
 non-integer `ONEJUDGE_MAX_TURNS` or an unknown `ONEJUDGE_PROVIDER` is a loud
@@ -342,6 +344,7 @@ Top-level keys:
 | `provider` | which backend runs the harness: `kind` is `oneharness` (`bin`, `judge_config`, `worker_config`, `instructions`, `events`, `stream`, `control`, `mock_harness`), `command` (`command: [...]`), or `split` (a `skill:` **sub-provider** — distinct from the top-level `skill:` below — plus the judge side as a **list**: `judges: [..]`, one or more entries each with an optional `label`, or `judge:` as the one-element shorthand, and `allow_writable_judges`; see [judges.md](judges.md)). A judge entry may also be `llmlint` (`bin`, `config`, `diff_base`, `args`) — a judge that is one `llmlint` run over the worker's tree, valid nowhere but a judge entry |
 | `skill` | a skill directory (containing `SKILL.md`) whose body seeds the system prompt, resolved relative to the config file; optional |
 | `system_prompt` | extra system-prompt text; used alone, or prepended before a `skill` body when both are set; optional |
+| `required_skills` | repository skills, by name, the worker must use and the judge side holds it to ([required skills](#required-skills)); empty by default |
 | `task` | the task to drive to completion (or supply via `--task`) |
 | `user` | the simulated supervisor: `persona`, `done_when`, `max_turns`, `settle_on_noop`, `artifacts` (omit for a single-turn run) |
 
@@ -411,12 +414,61 @@ is probed when the run is built, so an absent one — or one older than llmlint
 0.4.3, the first release taking `--label` — is a config error (exit 2) before any
 turn.
 
+## Required skills
+
+`required_skills: [<name>, …]` (or a repeated `--require-skill <NAME>`, which
+replaces the file's list when any is given; there is no environment variable)
+names skills the **repository** keeps that this conversation's worker must use.
+Empty, the default, changes nothing: every prompt is byte for byte what it was.
+
+- **Resolution.** When the run starts, before the worker's first turn, each name
+  is located from the worktree — the skill's working directory, where the worker
+  runs — with oneharness's own lookup: `.agents/skills/<name>/SKILL.md`, then
+  `.claude/skills/<name>/SKILL.md`, in that directory and in each one above it up
+  to the repository root (the nearest ancestor holding `.git`; the worktree alone
+  when there is none). A name listed twice is required once.
+- **Refusals, each a config error (exit 2) before any turn runs.** A skill that
+  is not found, naming the skill and every path searched; a name that breaks the
+  Agent Skills rule (1 to 64 characters of `a-z` and `0-9`, single hyphens only
+  between them) or a `SKILL.md` that cannot be read as text; and required skills
+  on a provider whose **worker side** is not `kind: oneharness` — a `command`
+  provider, an `llmlint` provider, or a `split` whose `skill:` side is either —
+  because only oneharness delivers a skill and reports that it did.
+- **The worker.** Every worker turn passes the skills to oneharness
+  (`oneharness run --require-skill`, or the same request in process), which
+  delivers each `SKILL.md` into the harness's context. After each turn the
+  candidate that ran must report a delivery record for every required skill; a
+  turn that reports none fails the run with a provider error naming the skill.
+- **The judge.** Every judge-side prompt an `oneharness` judge is handed — the
+  per-turn supervisor, the final completion judgment, a `--judge-only` run and
+  the assessment — gains one `REQUIRED SKILLS` section listing each skill's
+  name, its absolute `SKILL.md` path and sha256, and the delivery recorded on
+  each worker turn so far, and telling the judge to read each `SKILL.md` before
+  ruling. The completion criterion gains one clause: the worker followed each
+  listed required skill wherever its instructions apply to the work it did.
+  With no `done_when`, that clause is added to "The original task is complete."
+  and is judged at the end like a configured criterion. A `command` judge of a
+  `split` is handed the clause in its frame's criterion but not the section,
+  which its frames do not carry; an `llmlint` judge runs its own rules and is
+  shown neither.
+- **The report** records each skill under `required_skills`
+  ([contract.md](contract.md)).
+
+This is not `skill:`, and not a split provider's `skill:` side; both are exactly
+as they were, and all three may be set together:
+
+| key | what it names | who is told |
+|-----|---------------|-------------|
+| `required_skills` | repository skills by **name**, found under `.agents/skills` / `.claude/skills`; oneharness delivers each beside whatever system prompt the worker has | the worker, and the judge side |
+| `skill` | one skill **directory**, whose `SKILL.md` body *is* the worker's system prompt and whose directory is the worktree | the worker only |
+| `provider.skill` (under `kind: split`) | the **backend** that runs the worker's turns — a provider, not a skill | — |
+
 ## Providers
 
 The CLI can build any of onejudge's backends from `provider.kind`. Every model
 call goes through oneharness:
 
-- **`oneharness`** (default) — shell out to the `oneharness` CLI (0.32.0+) to drive
+- **`oneharness`** (default) — shell out to the `oneharness` CLI (0.34.0+) to drive
   a real harness (Claude Code, Codex, …). The worker side uses `worker_config`
   when set, else the discovered `oneharness.toml`; the judge side uses
   `judge_config` (`--config`). Set

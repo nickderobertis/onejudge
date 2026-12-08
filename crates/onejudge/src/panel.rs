@@ -1546,6 +1546,7 @@ mod tests {
             name: "s",
             dir: "/s",
             instructions: "i",
+            required_skills: &[],
         };
         assert!(matches!(
             panel.respond(&skill, &[], None).unwrap_err(),

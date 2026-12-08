@@ -492,6 +492,9 @@ impl Provider for CommandProvider {
             done: payload.done,
             usage: payload.usage,
             events: payload.events.unwrap_or_default(),
+            // The command protocol carries no delivery record, which is why a
+            // conversation naming required skills is refused on this backend.
+            skills: Vec::new(),
         })
     }
 
@@ -751,6 +754,7 @@ mod tests {
             worktree: Some("/repo"),
             history_files: &[],
             artifacts: &named,
+            required_skills: &[],
         };
         let with = Request::Judge(JudgeFrame::Boolean {
             criterion: "done",

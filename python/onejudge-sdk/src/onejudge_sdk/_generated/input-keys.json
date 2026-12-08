@@ -26,6 +26,7 @@
     "mock_harness": "mock_harness",
     "persona": "persona",
     "provider": "provider",
+    "required_skills": "required_skills",
     "scale": "scale",
     "session": "session",
     "settle_on_noop": "settle_on_noop",

@@ -37,9 +37,10 @@ const DEFAULT_CONFIG: &str = "onejudge.yaml";
 pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 
 /// The oldest `oneharness` **CLI** this build works against, as told to an
-/// operator: the first release that carries the `run-started` history opening,
-/// accepts repeated `run --config`, and writes the report schema this crate's
-/// linked `oneharness-core` parses. An older stream remains readable, but without
+/// operator: the first release that accepts `run --require-skill` and writes
+/// the report schema this crate's linked `oneharness-core` parses (each
+/// result's `skills` delivery record among it). It also carries the
+/// `run-started` history opening and accepts repeated `run --config`. An older stream remains readable, but without
 /// `run-started` it cannot supply a [`crate::Observation::HistoryBegun`].
 ///
 /// One source for every message the CLI prints, and drift-gated in this module's
@@ -57,11 +58,11 @@ pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 /// report changed. The linked core may be newer than the one this floor embeds
 /// so long as both write the same report schema: what ties the two is
 /// [`MIN_ONEHARNESS_REPORT_SCHEMA`], and the gate below is written against that.
-const MIN_ONEHARNESS: &str = "0.32.0";
+const MIN_ONEHARNESS: &str = "0.34.0";
 
 /// The oneharness **report schema** the [`MIN_ONEHARNESS`] CLI writes, read off
-/// the `oneharness-core` that release embeds (`oneharness` 0.32.0 depends on
-/// `^0.35.0`, whose `domain::report::SCHEMA_VERSION` is `0.16`). The gate holds
+/// the `oneharness-core` that release embeds (`oneharness` 0.34.0 depends on
+/// `^0.37.0`, whose `domain::report::SCHEMA_VERSION` is `0.17`). The gate holds
 /// the linked core's declared schema equal to it (see [`MIN_ONEHARNESS`] for why
 /// the schema, not a version, is what ties the two), so a relink that moves the
 /// report fails until the floor and this constant follow.
@@ -70,10 +71,12 @@ const MIN_ONEHARNESS: &str = "0.32.0";
 /// operator sees names a schema, and a second number in a CLI message would be
 /// one more copy to drift.
 #[cfg(test)]
-const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.16";
+const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.17";
 
 /// The oldest `oneharness-core` this crate may be built against: the release
-/// that parses report schema `0.16`, the one [`MIN_ONEHARNESS`] writes. From
+/// that parses report schema `0.17`, the one [`MIN_ONEHARNESS`] writes, and the
+/// first with `skills::locate`, `RunRequest::required_skills` and
+/// `RunResult::skills`, which a conversation's required skills ride. From
 /// 0.34.0 it declares `[harness.codex] skip_git_repo_check`, without which every
 /// config onejudge reads with the linked loader refuses that key. From 0.33.1 it
 /// writes a redirect's replacement before the harness's stdin closes (and so
@@ -85,7 +88,7 @@ const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.16";
 /// layered config list and per-run history pointer reader. The manifest requirement is held to it by
 /// the gate below.
 #[cfg(test)]
-const MIN_ONEHARNESS_CORE: &str = "0.35.0";
+const MIN_ONEHARNESS_CORE: &str = "0.37.0";
 
 /// Errors surfaced by the CLI. Config/validation problems are separated from IO
 /// and engine failures so the entrypoint can exit with a fitting code.
@@ -171,6 +174,11 @@ pub struct RunArgs {
     /// working directory.
     #[arg(long = "artifact", value_name = "PATH")]
     pub artifacts: Vec<String>,
+    /// A repository skill, by name, the worker must use (repeatable; replaces
+    /// `required_skills`). Delivered into every worker turn by oneharness, named
+    /// to the judge side, and added to the completion criterion.
+    #[arg(long = "require-skill", value_name = "NAME")]
+    pub require_skill: Vec<String>,
     /// The caller-owned session name threaded across turns (default
     /// `onejudge`). Every party's oneharness history is named after it: the
     /// worker's `<session>-skill`, the supervisor's `<session>-user`, eval verdicts
@@ -427,6 +435,7 @@ fn run_task(args: RunArgs) -> Result<i32, CliError> {
         done_when,
         max_turns,
         artifacts,
+        require_skill,
         session,
         provider,
         format,
@@ -468,6 +477,7 @@ fn run_task(args: RunArgs) -> Result<i32, CliError> {
             done_when,
             max_turns,
             artifacts: (!artifacts.is_empty()).then_some(artifacts),
+            required_skills: (!require_skill.is_empty()).then_some(require_skill),
             session,
             provider_kind: provider,
         },
@@ -1153,7 +1163,8 @@ fn execute(
     // where its spawn hook has to reach the processes the run creates — every one of
     // them, including both sides of a two-party `split`. Without a hook the backend
     // is built exactly as before.
-    let built = AnyProvider::build(&provider);
+    let built =
+        require_skills(&provider, &conversation).and_then(|()| AnyProvider::build(&provider));
     if let (Err(_), Some(inbox)) = (&built, &notes) {
         // No conversation will ever read the plan's note channel.
         crate::engine::close_unread(inbox);
@@ -1278,6 +1289,34 @@ fn execute(
             judge_decisions: engine.judge_decisions(),
         })
     })
+}
+
+/// Refuse, before anything is built or run, a conversation whose required
+/// skills cannot be found from its worktree or whose worker side could not
+/// prove it delivered them. Resolved here — when the run starts — rather than
+/// when the config is parsed, because an embedder sets the worktree in between.
+fn require_skills(
+    provider: &ProviderSpec,
+    conversation: &crate::Conversation,
+) -> Result<(), CliError> {
+    if conversation.required_skills.is_empty() {
+        return Ok(());
+    }
+    let worker = provider.worker_kind();
+    if worker != ProviderKind::Oneharness {
+        return Err(CliError::Config(format!(
+            "`required_skills` needs the worker to run on a `kind: oneharness` provider, which \
+             delivers each skill and reports that it did; the worker side here is `kind: {}`, \
+             which cannot",
+            worker.as_str()
+        )));
+    }
+    crate::locate_required_skills(&conversation.skill.dir, &conversation.required_skills)
+        .map(|_| ())
+        .map_err(|error| match error {
+            crate::Error::Invalid(message) => CliError::Config(message),
+            other => CliError::Engine(other),
+        })
 }
 
 /// What decides a run's exit code and closing summary, beside its report.
