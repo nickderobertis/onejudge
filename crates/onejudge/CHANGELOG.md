@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.26.0...onejudge-v0.27.0) - 2026-12-08
+
+### Added
+
+- *(engine)* [**breaking**] deliver required repository skills to the worker and hold it to them in every judge prompt ([#289](https://github.com/nickderobertis/onejudge/pull/289))
+
 ## [0.26.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.25.1...onejudge-v0.26.0) - 2026-12-04
 
 ### Added
