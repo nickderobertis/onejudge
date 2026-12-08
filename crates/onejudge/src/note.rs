@@ -1329,6 +1329,50 @@ mod tests {
     }
 
     #[test]
+    fn required_skills_add_one_clause_to_the_criterion_and_none_change_nothing() {
+        let clause = crate::REQUIRED_SKILLS_CRITERION;
+        // No required skills: the criterion is what it was, byte for byte.
+        let unchanged = Criteria::compose(Some("the task is done"), &[]).requiring_skills(false);
+        assert_eq!(unchanged.rendered().as_deref(), Some("the task is done"));
+        assert_eq!(
+            Criteria::compose(None, &[])
+                .requiring_skills(false)
+                .rendered(),
+            None
+        );
+
+        let held = Criteria::compose(Some("the task is done"), &[]).requiring_skills(true);
+        assert_eq!(
+            held.rendered().unwrap(),
+            format!("the task is done\n\n{clause}")
+        );
+        // With no configured criterion the clause still holds, beside the task.
+        let alone = Criteria::compose(None, &[]).requiring_skills(true);
+        assert_eq!(
+            alone.rendered().unwrap(),
+            format!("The original task is complete.\n\n{clause}")
+        );
+        // A bound criterion follows the clause, under its own frame.
+        let bound = [DeliveredNote {
+            note: Note::to(Addressee::Worker, "first")
+                .binding("the migration is covered")
+                .unwrap(),
+            delivered_to: Party::Worker,
+        }];
+        let both = Criteria::compose(Some("the task is done"), &bound)
+            .requiring_skills(true)
+            .rendered()
+            .unwrap();
+        assert!(
+            both.starts_with(&format!(
+                "the task is done\n\n{clause}\n\n## Additional acceptance criteria"
+            )),
+            "{both}"
+        );
+        assert!(both.ends_with("1. the migration is covered"), "{both}");
+    }
+
+    #[test]
     fn a_party_is_told_which_role_each_note_it_is_handed_is_for() {
         assert_eq!(supervisor_block(&[]), None);
         assert!(worker_block(&[]).is_empty());

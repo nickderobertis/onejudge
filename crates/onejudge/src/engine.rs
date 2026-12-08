@@ -2632,6 +2632,71 @@ mod tests {
     }
 
     #[test]
+    fn required_skills_are_refused_before_any_turn_on_a_provider_that_reports_no_delivery() {
+        // `Scripted` keeps the trait's default: it cannot report a delivery.
+        let provider = Scripted {
+            assistant: vec![assistant("hi there", false)],
+            user: vec![],
+            judge: vec![],
+            seen: RefCell::default(),
+        };
+        let engine = Engine::new(&provider, settings());
+        let conversation =
+            Conversation::single_turn(skill(), "hello").with_required_skills(["run-e2e"]);
+        let error = engine.run(&conversation).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+        assert!(error.to_string().contains("required skills"), "{error}");
+        let input = JudgeInput::text("the material");
+        let error = engine.judge_only(&conversation, &input).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+        let seen = provider.seen.borrow();
+        assert_eq!((seen.assistant, seen.supervisor), (0, 0), "no turn ran");
+        assert!(engine.required_skills().is_empty());
+    }
+
+    #[test]
+    fn a_required_skill_is_located_once_and_a_missing_one_names_what_was_searched() {
+        let dir = std::env::temp_dir().join(format!(
+            "onejudge-required-skills-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let skill_dir = dir.join(".claude").join("skills").join("run-e2e");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "Run the e2e suite.\n").unwrap();
+        let worktree = dir.to_str().unwrap();
+
+        // Named twice, required once — as oneharness delivers it.
+        let located =
+            locate_required_skills(worktree, &["run-e2e".to_string(), "run-e2e".to_string()])
+                .unwrap();
+        assert_eq!(located.len(), 1, "{located:?}");
+        assert_eq!(located[0].name, "run-e2e");
+        assert_eq!(
+            std::path::Path::new(&located[0].skill_md),
+            skill_dir.join("SKILL.md")
+        );
+        assert_eq!(located[0].sha256.len(), 64);
+        assert!(located[0].deliveries.is_empty());
+
+        let error =
+            locate_required_skills(worktree, &["run-e2e".to_string(), "absent".to_string()])
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("skill `absent` was not found"), "{error}");
+        for root in [".agents", ".claude"] {
+            let searched = dir
+                .join(root)
+                .join("skills")
+                .join("absent")
+                .join("SKILL.md");
+            assert!(error.contains(&searched.display().to_string()), "{error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn multi_turn_runs_to_max_turns_without_done_when() {
         let provider = Scripted {
             // A distinct reply per turn: a conversation that keeps moving is what

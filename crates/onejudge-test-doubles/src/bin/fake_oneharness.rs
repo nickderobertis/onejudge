@@ -1890,6 +1890,7 @@ mod engine {
                 // Repeatable, in layering order, as on the real CLI.
                 "--config" => request.config.push(PathBuf::from(value())),
                 "--mock-harness" => request.mock_harness.push(value()),
+                "--require-skill" => request.required_skills.push(value()),
                 "--cwd" => request.cwd = Some(PathBuf::from(value())),
                 "--session" => request.session = Some(value()),
                 "--control" => request.control = true,

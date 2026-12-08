@@ -2127,6 +2127,105 @@ mod tests {
     }
 
     #[test]
+    fn every_evaluator_prompt_lists_the_required_skills_and_none_leave_it_byte_identical() {
+        let transcript = transcript_with_event();
+        let messages = &transcript.messages;
+        let skills = [
+            crate::RequiredSkill {
+                name: "run-e2e".into(),
+                skill_md: "/w/.agents/skills/run-e2e/SKILL.md".into(),
+                sha256: "a".repeat(64),
+                deliveries: vec![
+                    crate::SkillTurnDelivery {
+                        turn: 1,
+                        delivery: "system".into(),
+                    },
+                    crate::SkillTurnDelivery {
+                        turn: 2,
+                        delivery: "session".into(),
+                    },
+                ],
+            },
+            crate::RequiredSkill {
+                name: "migrate".into(),
+                skill_md: "/w/.claude/skills/migrate/SKILL.md".into(),
+                sha256: "b".repeat(64),
+                deliveries: Vec::new(),
+            },
+        ];
+        let none = EvidenceContext {
+            worktree: Some("/w"),
+            history_files: &[],
+            artifacts: &[],
+            required_skills: &[],
+        };
+        let required = EvidenceContext {
+            required_skills: &skills,
+            ..none
+        };
+        let query = JudgeQuery {
+            kind: JudgeKind::Boolean,
+            criterion: "it committed",
+            scale: None,
+        };
+        let numeric = JudgeQuery {
+            kind: JudgeKind::Numeric,
+            criterion: "it committed",
+            scale: Some((0.0, 10.0)),
+        };
+        let supervisor = SupervisorQuery {
+            task: "commit",
+            persona: "reviewer",
+            done_when: None,
+            worktree: "/w",
+            history_name: "h",
+            notes: &[],
+            turn: TurnOutcome::Taken,
+            turn_index: 1,
+        };
+        let section = format!(
+            "{REQUIRED_SKILLS_PROMPT_MARKER}\n\
+             The worker was required to use each repository skill below for this work, and \
+             oneharness delivered each one into the worker's context. Read each `SKILL.md` \
+             before ruling, and hold the worker to its instructions wherever they apply to the \
+             work it did.\n  \
+             - run-e2e\n    SKILL.md: /w/.agents/skills/run-e2e/SKILL.md\n    sha256: {a}\n    \
+             Delivered to the worker: turn 1 (system), turn 2 (session)\n  \
+             - migrate\n    SKILL.md: /w/.claude/skills/migrate/SKILL.md\n    sha256: {b}\n    \
+             Delivered to the worker: (no worker turn has run)\n\n",
+            a = "a".repeat(64),
+            b = "b".repeat(64),
+        );
+        // The section is the only thing required skills add: removing it leaves
+        // exactly the prompt a conversation naming none is sent.
+        for (with, without) in [
+            (
+                build_judge_prompt_with_evidence(&query, messages, required),
+                build_judge_prompt_with_evidence(&query, messages, none),
+            ),
+            (
+                build_judge_prompt_with_evidence(&numeric, messages, required),
+                build_judge_prompt_with_evidence(&numeric, messages, none),
+            ),
+            (
+                build_supervisor_prompt_with_evidence(&supervisor, messages, required),
+                build_supervisor_prompt_with_evidence(&supervisor, messages, none),
+            ),
+            (
+                build_assessment_prompt_with_evidence("left?", messages, required),
+                build_assessment_prompt_with_evidence("left?", messages, none),
+            ),
+        ] {
+            assert_eq!(with.matches(&section).count(), 1, "{with}");
+            assert_eq!(with.replace(&section, ""), without);
+            assert!(
+                !without.contains(REQUIRED_SKILLS_PROMPT_MARKER),
+                "{without}"
+            );
+        }
+    }
+
+    #[test]
     fn a_judges_framing_reaches_every_evaluator_prompt_and_the_default_changes_none() {
         let transcript = transcript_with_event();
         let messages = &transcript.messages;
