@@ -1,0 +1,1328 @@
+//! Sealed conversations, end to end: a conversation whose sides run inside one
+//! oneharness confidentiality domain (`docs/sealed.md`).
+//!
+//! Every journey drives the real `onejudge` binary, or the public library seam
+//! an embedder drives (`cli::run_plan_observing_reporting_failure`), with
+//! oneharness running for real in process and only the paid harness doubled:
+//! `onejudge-fake-harness`, pinned as a cleared `claude-code` variant through
+//! ordinary oneharness config, answering the billing handshake a sealed turn
+//! opens with. A command judge is a shell script speaking `docs/protocol.md`.
+//!
+//! **Canaries.** Every string a journey plants where sealed content lives — a
+//! prompt, a reply, a tool's argument and output, a child's stdout and stderr,
+//! a judge's reason — carries [`CANARY`], and so does the name of each domain's
+//! root, so one search finds any of them, and any path under a domain root, in
+//! a place it must never reach. Nothing here is real data: every value is
+//! synthetic and says so.
+#![cfg(unix)]
+
+use std::ops::ControlFlow;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use oneharness_core::io::confidentiality::{Domain, LiveArea};
+use onejudge::cli::{CliError, Config, Plan, RunFailure, RunSummary};
+use onejudge::{Observation, SealedRef};
+use onejudge_test_doubles::{self as doubles, support};
+
+/// What every planted string and every domain root's name carries.
+const CANARY: &str = "qzcanary";
+/// The domain most journeys seal in, and a second one a side can disagree in.
+const DOMAIN: &str = "acme-sealed";
+const OTHER: &str = "other-sealed";
+
+/// `what`, as a planted string: `qzcanary-<what>`.
+fn canary(what: &str) -> String {
+    format!("{CANARY}-{what}")
+}
+
+/// One journey's directory: a worktree, the domains' roots and keys, the shared
+/// oneharness history every unsealed reader sees, onejudge's watch store, and
+/// the logs the doubles write.
+struct Sandbox {
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Self {
+        // Neither the host's oneharness overrides nor its user file may reach a
+        // journey, in this process (the library seam) or in a child.
+        for (key, _) in std::env::vars() {
+            if key.starts_with("ONEHARNESS_") || key.starts_with("ONEJUDGE_") {
+                std::env::remove_var(key);
+            }
+        }
+        let root = support::scratch_path(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("worktree")).unwrap();
+        let sandbox = Self { root };
+        for (key, value) in sandbox.env() {
+            std::env::set_var(key, value);
+        }
+        sandbox
+    }
+
+    /// The environment every process of a journey runs in.
+    fn env(&self) -> Vec<(&'static str, PathBuf)> {
+        vec![
+            ("HOME", self.root.join("home")),
+            ("XDG_CONFIG_HOME", self.root.join("home/.config")),
+            ("XDG_STATE_HOME", self.root.join("home/.state")),
+            ("ONEJUDGE_WATCH_DIR", self.watch()),
+        ]
+    }
+
+    fn worktree(&self) -> PathBuf {
+        self.root.join("worktree")
+    }
+
+    fn watch(&self) -> PathBuf {
+        self.root.join("watch")
+    }
+
+    fn shared_history(&self) -> PathBuf {
+        self.root.join("shared-history")
+    }
+
+    /// Every prompt a harness of this journey was handed, by either party.
+    fn prompt_log(&self) -> PathBuf {
+        self.root.join("prompts.jsonl")
+    }
+
+    fn domain_root(&self, domain: &str) -> PathBuf {
+        self.root.join(format!("{CANARY}-root-{domain}"))
+    }
+
+    /// One oneharness config file running the fake harness as a cleared variant.
+    ///
+    /// `sealed` names the domain the file seals in; `declared` are the domains it
+    /// declares (so a file can declare one it does not name, for a conversation
+    /// sealed through `ONEHARNESS_DOMAIN`); `env` lands in the variant's
+    /// environment, which is how each side's double is scripted.
+    fn harness_config(
+        &self,
+        file: &str,
+        sealed: Option<&str>,
+        declared: &[&str],
+        env: &[(&str, String)],
+    ) -> PathBuf {
+        self.chain_config(file, sealed, declared, &[("cleared", env)])
+    }
+
+    /// [`harness_config`](Self::harness_config) with a fallback chain of
+    /// `variants`, each with its own environment.
+    fn chain_config(
+        &self,
+        file: &str,
+        sealed: Option<&str>,
+        declared: &[&str],
+        variants: &[(&str, &[(&str, String)])],
+    ) -> PathBuf {
+        let mut text = String::new();
+        if let Some(domain) = sealed {
+            text.push_str(&format!("domain = {domain:?}\n"));
+        }
+        let chain: Vec<String> = variants
+            .iter()
+            .map(|(variant, _)| format!("\"claude-code:{variant}\""))
+            .collect();
+        text.push_str(&format!(
+            "harnesses = [{}]\nrun_mode = \"fallback\"\nhistory_dir = {:?}\n",
+            chain.join(", "),
+            self.shared_history().display().to_string()
+        ));
+        for domain in declared {
+            text.push_str(&format!(
+                "[domains.{domain}]\nroot = {:?}\nkey = {{ file = {:?} }}\nbilling = \"api-key\"\n",
+                self.domain_root(domain).display().to_string(),
+                self.root
+                    .join(format!("{domain}.key"))
+                    .display()
+                    .to_string(),
+            ));
+        }
+        text.push_str(&format!(
+            "[harness.claude-code]\nbin = {:?}\n",
+            doubles::fake_harness()
+        ));
+        let cleared: Vec<String> = declared.iter().map(|d| format!("{d:?}")).collect();
+        for (variant, env) in variants {
+            text.push_str(&format!(
+                "[harness.claude-code.variant.{variant}]\nbilling = \"api-key\"\n\
+                 cleared_domains = [{}]\n[harness.claude-code.variant.{variant}.env]\n\
+                 ANTHROPIC_API_KEY = \"synthetic-key-not-a-credential\"\n\
+                 ONEJUDGE_FAKE_HARNESS_PROMPT_LOG = {:?}\n",
+                cleared.join(", "),
+                self.prompt_log().display().to_string(),
+            ));
+            for (name, value) in *env {
+                text.push_str(&format!("{name} = {value:?}\n"));
+            }
+        }
+        let path = self.root.join(file);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Create `domain`'s root and key, as `oneharness domain init` does, from a
+    /// config that declares it.
+    fn init_domain(&self, domain: &str) -> Domain {
+        let config = self.harness_config("init.toml", Some(domain), &[domain], &[]);
+        let loaded = oneharness_core::io::config::load(&[config], false, &self.worktree())
+            .expect("the journey's config loads");
+        let domain = Domain::from_config(&loaded.config)
+            .expect("the domain is declared")
+            .expect("the config names it");
+        domain.init().expect("a fresh root and key");
+        domain
+    }
+
+    /// An executable shell script at `name`.
+    fn script(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.root.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A command judge speaking `docs/protocol.md`: it records the environment
+    /// it was started with and the request it was handed under `<name>.*`, says
+    /// something on stderr, and answers by `mode`.
+    ///
+    /// * `continue-once` — `completion:false` with a message on its first
+    ///   `supervisor` request, `completion:true` after;
+    /// * `complete` — `completion:true`;
+    /// * `continue` — `completion:false` with a message, every time;
+    /// * `no-instruction` — `completion:false` with a reason and no message;
+    /// * `exit` — print on both streams, then exit 3;
+    /// * `malformed` — an answer that is not the protocol's.
+    ///
+    /// Its `judge` answer passes and its `assess` answer is prose, each in words
+    /// of its own.
+    fn command_judge(&self, name: &str, mode: &str) -> Vec<String> {
+        let base = self.root.join(name).display().to_string();
+        let say = |what: &str| canary(&format!("{name}-{what}"));
+        let script = self.script(
+            &format!("{name}.sh"),
+            &format!(
+                r#"mode="$1"
+base={base:?}
+: > "$base.started"
+env > "$base.env"
+IFS= read -r request
+printf '%s\n' "$request" >> "$base.requests"
+printf '%s\n' {stderr:?} >&2
+case "$request" in
+  *'"op":"supervisor"'*)
+    asked=$(grep -c '"op":"supervisor"' "$base.requests")
+    case "$mode" in
+      exit) printf '%s\n' {stdout:?}; exit 3 ;;
+      malformed) printf '%s\n' {malformed:?} ;;
+      no-instruction) printf '%s\n' '{{"completion":false,"reason":{settle:?}}}' ;;
+      continue) printf '%s\n' '{{"completion":false,"message":{message:?},"reason":{reason:?}}}' ;;
+      continue-once)
+        if [ "$asked" -le 1 ]; then
+          printf '%s\n' '{{"completion":false,"message":{message:?},"reason":{reason:?}}}'
+        else
+          printf '%s\n' '{{"completion":true,"reason":{done:?}}}'
+        fi ;;
+      *) printf '%s\n' '{{"completion":true,"reason":{done:?}}}' ;;
+    esac ;;
+  *'"op":"judge"'*) printf '%s\n' '{{"value":true,"reason":{verdict:?}}}' ;;
+  *'"op":"assess"'*) printf '%s\n' '{{"text":{assessment:?}}}' ;;
+  *) printf '%s\n' '{{"message":"next","stop":false}}' ;;
+esac
+"#,
+                stderr = say("stderr"),
+                stdout = say("stdout"),
+                malformed = say("malformed-answer"),
+                settle = say("settle-reason"),
+                message = say("message"),
+                reason = say("reason"),
+                done = say("done-reason"),
+                verdict = say("verdict-reason"),
+                assessment = say("assessment"),
+            ),
+        );
+        vec![script.display().to_string(), mode.to_string()]
+    }
+
+    /// Run the `onejudge` binary in the worktree, with `extra` in its
+    /// environment.
+    fn onejudge(&self, args: &[&str], extra: &[(String, String)]) -> Output {
+        let mut command = Command::new(doubles::onejudge_cli());
+        command.args(args).current_dir(self.worktree());
+        for (key, _) in std::env::vars() {
+            if key.starts_with("ONEHARNESS_") || key.starts_with("ONEJUDGE_") {
+                command.env_remove(key);
+            }
+        }
+        command.envs(self.env());
+        command.envs(extra.iter().map(|(name, value)| (name, value)));
+        command.output().expect("the onejudge binary runs")
+    }
+
+    /// Write `yaml` as the journey's config and hand back its path.
+    fn config(&self, yaml: &str) -> String {
+        let path = self.root.join("onejudge.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        path.display().to_string()
+    }
+
+    /// The plan `yaml` resolves to, run from the journey's worktree — the way an
+    /// embedder moves a plan onto its own tree after building it.
+    fn plan(&self, yaml: &str) -> Result<Plan, CliError> {
+        let mut plan = Config::from_yaml(yaml)?.into_plan()?;
+        plan.conversation.skill.dir = self.worktree().display().to_string();
+        Ok(plan)
+    }
+
+    /// Every prompt a harness was handed, as `(side, prompt, env)`.
+    fn prompts(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.prompt_log())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one JSON line"))
+            .collect()
+    }
+
+    /// The text of everything under `dir`, file by file.
+    fn read_tree(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return found;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(Self::read_tree(&path));
+            } else {
+                let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+                found.push((path, text));
+            }
+        }
+        found
+    }
+
+    /// Hold every place outside the domain that a journey writes — the shared
+    /// oneharness history and onejudge's watch store — to carrying no canary,
+    /// and so no sealed content and no path under a domain root.
+    fn assert_shared_places_are_clean(&self) {
+        for dir in [self.shared_history(), self.watch()] {
+            for (path, text) in Self::read_tree(&dir) {
+                assert_clean(&path.display().to_string(), &text);
+                assert!(
+                    !path.display().to_string().contains(CANARY),
+                    "a shared file is named for sealed content: {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// What `onejudge watch <session>` prints for a finished run, in both
+    /// formats.
+    fn watched(&self, session: &str) -> String {
+        let text = self.onejudge(&["watch", session], &[]);
+        let json = self.onejudge(&["watch", session, "--format", "json"], &[]);
+        format!("{}{}", streams(&text), streams(&json))
+    }
+}
+
+/// Both of a process's streams, as one string.
+fn streams(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// `text`, from `surface`, carries no planted string and no domain-root path.
+#[track_caller]
+fn assert_clean(surface: &str, text: &str) {
+    if let Some(at) = text.find(CANARY) {
+        let from = text[..at]
+            .char_indices()
+            .rev()
+            .nth(80)
+            .map_or(0, |(i, _)| i);
+        let to = (at + 120).min(text.len());
+        let to = (to..=text.len())
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(text.len());
+        panic!("{surface} carries sealed content: …{}…", &text[from..to]);
+    }
+}
+
+/// The full report a sealed run stored, read back from the domain store.
+fn unseal(domain: &Domain, reference: &SealedRef) -> String {
+    let bytes = domain
+        .store()
+        .expect("the journey holds the domain's key")
+        .get(reference, "onejudge-e2e")
+        .expect("the reference names a stored report");
+    String::from_utf8(bytes).expect("a JSON document")
+}
+
+/// The `sealed_report` reference a JSON document (a report, a failure report)
+/// names.
+fn reference_of(document: &serde_json::Value) -> SealedRef {
+    document["sealed_report"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the document names no sealed report: {document}"))
+        .parse()
+        .expect("a sealed reference")
+}
+
+/// Every string in `full` is present: the planted content stayed readable in
+/// the domain.
+#[track_caller]
+fn assert_kept(full: &str, planted: &[String]) {
+    for needle in planted {
+        assert!(
+            full.contains(needle.as_str()),
+            "the sealed report does not hold `{needle}`"
+        );
+    }
+}
+
+/// The live areas left under `domain`'s root.
+fn live_areas(sandbox: &Sandbox, domain: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(sandbox.domain_root(domain).join("live"))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
+}
+
+/// A plan of one harness worker and one harness judge, each under the config
+/// file given, with `body` appended.
+fn split_yaml(task: &str, worker: &Path, judge: &Path, body: &str) -> String {
+    format!(
+        "task: {task:?}\nsession: sealed-journey\nprovider:\n  kind: split\n  skill:\n    \
+         kind: oneharness\n    worker_config: {:?}\n  judge:\n    kind: oneharness\n    \
+         judge_config: {:?}\n{body}",
+        worker.display().to_string(),
+        judge.display().to_string(),
+    )
+}
+
+/// The tail every multi-turn journey shares.
+const USER: &str = "user:\n  persona: \"A reviewer.\"\n  max_turns: 3\n";
+
+/// What scripts a harness judge to pass in words of its own.
+fn passing(words: &str) -> Vec<(&'static str, String)> {
+    vec![(
+        "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER",
+        format!("pass:{}", canary(words)),
+    )]
+}
+
+// --- One domain per conversation -------------------------------------------
+
+#[test]
+fn sides_resolving_to_different_domains_are_refused_before_any_turn() {
+    let sandbox = Sandbox::new("sealed-mixed");
+    sandbox.init_domain(DOMAIN);
+    sandbox.init_domain(OTHER);
+    let both = [DOMAIN, OTHER];
+    let acme = sandbox.harness_config("acme.toml", Some(DOMAIN), &both, &[]);
+    let other = sandbox.harness_config("other.toml", Some(OTHER), &both, &[]);
+    let open = sandbox.harness_config("open.toml", None, &[], &[]);
+    let panel = |worker: &Path, judges: &[(&str, &Path)]| {
+        let mut yaml = format!(
+            "task: \"work\"\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
+             worker_config: {:?}\n  judges:\n",
+            worker.display().to_string()
+        );
+        for (label, config) in judges {
+            yaml.push_str(&format!(
+                "    - kind: oneharness\n      label: {label}\n      judge_config: {:?}\n",
+                config.display().to_string()
+            ));
+        }
+        yaml + USER
+    };
+    let cases = [
+        (
+            "a sealed worker beside an unsealed judge",
+            panel(&acme, &[("review", &open)]),
+            format!("sealed sides differ: worker={DOMAIN} judge[review]=none"),
+        ),
+        (
+            "an unsealed worker beside a sealed judge",
+            panel(&open, &[("review", &acme)]),
+            format!("sealed sides differ: worker=none judge[review]={DOMAIN}"),
+        ),
+        (
+            "a judge sealed in another domain",
+            panel(&acme, &[("review", &other)]),
+            format!("sealed sides differ: worker={DOMAIN} judge[review]={OTHER}"),
+        ),
+        (
+            "two judges of a panel that disagree",
+            panel(&acme, &[("first", &acme), ("second", &other)]),
+            format!(
+                "sealed sides differ: worker={DOMAIN} judge[first]={DOMAIN} judge[second]={OTHER}"
+            ),
+        ),
+    ];
+    for (case, yaml, refusal) in cases {
+        // The binary: exit 2, the refusal naming each side's domain.
+        let output = sandbox.onejudge(&["run", &sandbox.config(&yaml)], &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{case}: {}",
+            streams(&output)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            format!("onejudge: {refusal}"),
+            "{case}"
+        );
+        assert!(output.stdout.is_empty(), "{case}: {}", streams(&output));
+
+        // The library: resolution returns the typed error, each side named.
+        match sandbox.plan(&yaml) {
+            Err(CliError::SealedSidesDiffer(sides)) => {
+                assert_eq!(format!("sealed sides differ: {sides}"), refusal, "{case}");
+                assert_eq!(sides.0[0].0, "worker", "{case}");
+            }
+            other => panic!("{case}: resolved to {other:?}"),
+        }
+
+        // No turn ran and no harness was started: nothing was ever handed a
+        // prompt, no live area was opened, and no history was written.
+        assert!(
+            sandbox.prompts().is_empty(),
+            "{case}: a harness was started"
+        );
+        for domain in [DOMAIN, OTHER] {
+            assert!(live_areas(&sandbox, domain).is_empty(), "{case}");
+        }
+        assert!(
+            Sandbox::read_tree(&sandbox.shared_history()).is_empty(),
+            "{case}: a turn was recorded"
+        );
+    }
+}
+
+// --- Sides a sealed conversation cannot hold -------------------------------
+
+/// A stand-in command that leaves a marker the moment it is started, then runs
+/// `exec`.
+fn marking(sandbox: &Sandbox, name: &str, exec: &str) -> (PathBuf, PathBuf) {
+    let marker = sandbox.root.join(format!("{name}.started"));
+    let script = sandbox.script(
+        &format!("{name}.sh"),
+        &format!(
+            ": > {:?}\nexec {exec} \"$@\"\n",
+            marker.display().to_string()
+        ),
+    );
+    (script, marker)
+}
+
+#[test]
+fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_starts() {
+    let sandbox = Sandbox::new("sealed-refuses");
+    sandbox.init_domain(DOMAIN);
+    // Sealed by naming the domain, and declared without naming it — the plan a
+    // conversation sealed through `ONEHARNESS_DOMAIN` runs under.
+    let named = sandbox.harness_config("named.toml", Some(DOMAIN), &[DOMAIN], &passing("llm"));
+    let declared = sandbox.harness_config("declared.toml", None, &[DOMAIN], &passing("llm"));
+    let (worker, worker_started) = marking(&sandbox, "command-worker", doubles::echo_provider());
+    let (lint, lint_started) = marking(&sandbox, "llmlint", doubles::fake_llmlint());
+    let judge_started = sandbox.root.join("scan.started");
+
+    let command_worker = |config: &Path| {
+        format!(
+            "task: \"work\"\nprovider:\n  kind: split\n  skill:\n    kind: command\n    \
+             command: [{:?}]\n  judge:\n    kind: oneharness\n    judge_config: {:?}\n{USER}",
+            worker.display().to_string(),
+            config.display().to_string()
+        )
+    };
+    let llmlint_judge = |config: &Path| {
+        format!(
+            "task: \"work\"\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
+             worker_config: {config:?}\n  judges:\n    - kind: oneharness\n      label: review\n      \
+             judge_config: {config:?}\n    - kind: llmlint\n      label: lint\n      bin: {:?}\n{USER}",
+            lint.display().to_string(),
+            config = config.display().to_string()
+        )
+    };
+    let through_environment = vec![("ONEHARNESS_DOMAIN".to_string(), DOMAIN.to_string())];
+
+    let refused = [
+        (
+            "a command worker under a judge whose config names the domain",
+            command_worker(&named),
+            Vec::new(),
+            "sealed conversation refuses command side worker: it cannot be sealed",
+        ),
+        (
+            "a command worker under ONEHARNESS_DOMAIN",
+            command_worker(&declared),
+            through_environment.clone(),
+            "sealed conversation refuses command side worker: it cannot be sealed",
+        ),
+        (
+            "an llmlint judge beside a judge whose config names the domain",
+            llmlint_judge(&named),
+            Vec::new(),
+            "sealed conversation refuses llmlint side lint: it cannot be sealed",
+        ),
+        (
+            "an llmlint judge under ONEHARNESS_DOMAIN",
+            llmlint_judge(&declared),
+            through_environment.clone(),
+            "sealed conversation refuses llmlint side lint: it cannot be sealed",
+        ),
+    ];
+    for (case, yaml, environment, refusal) in &refused {
+        let output = sandbox.onejudge(&["run", &sandbox.config(yaml)], environment);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{case}: {}",
+            streams(&output)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            format!("onejudge: {refusal}"),
+            "{case}"
+        );
+
+        // The public library resolution, in the environment the binary ran in.
+        for (name, value) in environment {
+            std::env::set_var(name, value);
+        }
+        let resolved = sandbox.plan(yaml);
+        for (name, _) in environment {
+            std::env::remove_var(name);
+        }
+        match resolved {
+            Err(error @ CliError::SealedSideRefused { .. }) => {
+                assert_eq!(&error.to_string(), refusal, "{case}");
+            }
+            other => panic!("{case}: resolved to {other:?}"),
+        }
+
+        // Nothing started: not the command, not llmlint (whose provider probes
+        // its executable the moment it is built), not a harness; and no turn ran.
+        for started in [&worker_started, &lint_started, &judge_started] {
+            assert!(!started.exists(), "{case}: {} started", started.display());
+        }
+        assert!(
+            sandbox.prompts().is_empty(),
+            "{case}: a harness was started"
+        );
+        assert!(live_areas(&sandbox, DOMAIN).is_empty(), "{case}");
+        assert!(
+            Sandbox::read_tree(&sandbox.shared_history()).is_empty(),
+            "{case}"
+        );
+    }
+
+    // The same sealed plan with a command judge in the refused side's place runs.
+    let scan = sandbox.command_judge("scan", "complete");
+    let allowed = format!(
+        "task: \"work [[reply:done]]\"\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
+         worker_config: {config:?}\n  judges:\n    - kind: oneharness\n      label: review\n      \
+         judge_config: {config:?}\n    - kind: command\n      label: scan\n      command: {scan:?}\n{USER}",
+        config = named.display().to_string()
+    );
+    let output = sandbox.onejudge(&["run", &sandbox.config(&allowed), "--format", "json"], &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", streams(&output));
+    assert!(judge_started.exists(), "the command judge never ran");
+
+    // And an unsealed plan runs each refused kind as it always did.
+    let open = sandbox.harness_config("open.toml", None, &[], &passing("llm"));
+    std::fs::remove_file(sandbox.prompt_log()).ok();
+    for (case, yaml, started) in [
+        ("a command worker", command_worker(&open), &worker_started),
+        ("an llmlint judge", llmlint_judge(&open), &lint_started),
+    ] {
+        let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "unsealed, {case}: {}",
+            streams(&output)
+        );
+        assert!(started.exists(), "unsealed, {case}: it never started");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(report.get("domain").is_none(), "unsealed, {case}");
+        assert!(
+            !report["transcript"]["messages"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "unsealed, {case}: the report keeps its transcript"
+        );
+    }
+}
+
+// --- One rule for every outward string -------------------------------------
+
+/// What a library caller saw of one run: every observation, as the JSON it
+/// serializes to, and how the run ended.
+struct Embedded {
+    observations: Vec<String>,
+    result: Result<RunSummary, RunFailure>,
+}
+
+/// Drive `plan` through the seam an embedder drives.
+fn embed(plan: Plan) -> Embedded {
+    let mut observations = Vec::new();
+    let result =
+        onejudge::cli::run_plan_observing_reporting_failure(plan, &mut |seen: &Observation<'_>| {
+            observations.push(serde_json::to_string(seen).unwrap());
+            ControlFlow::Continue(())
+        });
+    Embedded {
+        observations,
+        result,
+    }
+}
+
+impl Embedded {
+    /// Everything this caller holds, as one string to search.
+    fn everything(&self) -> String {
+        let mut all = self.observations.join("\n");
+        match &self.result {
+            Ok(summary) => {
+                all.push_str(&serde_json::to_string(&summary.report).unwrap());
+                if let Some(done) = &summary.done_when {
+                    all.push_str(&done.criterion);
+                }
+                for eval in &summary.eval_results {
+                    all.push_str(&eval.criterion);
+                    all.push_str(&eval.reason);
+                }
+            }
+            Err(failure) => {
+                all.push_str(&format!("{} {:?}", failure.error, failure.error));
+                all.push_str(&serde_json::to_string(&failure.telemetry).unwrap());
+                all.push_str(&serde_json::to_string(&failure.processes).unwrap());
+                all.push_str(&serde_json::to_string(&failure.judge_decisions).unwrap());
+            }
+        }
+        all
+    }
+}
+
+/// The worker's task for a sweep: a prompt, a reply, something said, a tool
+/// call with its argument and output, and a line on each of its harness
+/// child's raw streams — each a planted string, listed beside it.
+fn worker_task(extra: &str) -> (String, Vec<String>) {
+    let planted: Vec<String> = [
+        "worker-prompt",
+        "worker-reply",
+        "worker-said",
+        "tool-argument",
+        "tool-output",
+        "harness-stdout",
+        "harness-stderr",
+    ]
+    .iter()
+    .map(|what| canary(what))
+    .collect();
+    let task = format!(
+        "{} [[reply:{}]] [[say:{}]] [[event:{}]] [[tool-output:{}]] [[raw-stdout:{}]] \
+         [[raw-stderr:{}]]{extra}",
+        planted[0], planted[1], planted[2], planted[3], planted[4], planted[5], planted[6],
+    );
+    (task, planted)
+}
+
+/// A sealed report's shape, whichever surface printed it: its domain, an empty
+/// transcript, the fixed classifications, empty reasons, and no path.
+#[track_caller]
+fn assert_sealed_shape(report: &serde_json::Value, completion: &str, settled: Option<&str>) {
+    assert_eq!(report["domain"], DOMAIN, "{report}");
+    assert_eq!(
+        report["transcript"]["messages"],
+        serde_json::json!([]),
+        "{report}"
+    );
+    assert_eq!(report["completion_reason"], completion, "{report}");
+    assert_eq!(
+        report
+            .get("settled_reason")
+            .and_then(|reason| reason.as_str()),
+        settled,
+        "{report}"
+    );
+    assert!(report.get("assessment").is_none(), "{report}");
+    for verdict in report["verdicts"].as_array().into_iter().flatten() {
+        assert_eq!(verdict["criterion"], "", "{report}");
+        assert_eq!(verdict["verdict"]["reason"], "", "{report}");
+    }
+    for turn in report["judge_decisions"].as_array().into_iter().flatten() {
+        for decision in turn["decisions"].as_array().unwrap() {
+            assert_eq!(decision["reason"], "", "{report}");
+        }
+    }
+    assert_eq!(report["control"], serde_json::Value::Null, "{report}");
+    assert_eq!(
+        report["supervisor_control"],
+        serde_json::Value::Null,
+        "{report}"
+    );
+    assert_no_path(report, report);
+}
+
+/// No string anywhere in `value` is a path, and no history file is named.
+#[track_caller]
+fn assert_no_path(value: &serde_json::Value, whole: &serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => assert!(
+            !text.starts_with('/') && !text.contains("/live/"),
+            "the report names a path `{text}`: {whole}"
+        ),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                assert_no_path(item, whole);
+            }
+        }
+        serde_json::Value::Object(members) => {
+            for (name, member) in members {
+                assert!(
+                    !matches!(
+                        name.as_str(),
+                        "history_file" | "session_dir" | "cwd" | "skill_md"
+                    ) || member.as_str().is_none_or(str::is_empty),
+                    "the report carries a path field `{name}`: {whole}"
+                );
+                assert_no_path(member, whole);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_completed_sealed_conversation_hands_back_only_its_shape_on_every_surface() {
+    let sandbox = Sandbox::new("sealed-completes");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let mut judge_env = passing("judge");
+    judge_env.push((
+        "ONEJUDGE_FAKE_HARNESS_RAW_STDERR",
+        canary("judge-harness-stderr"),
+    ));
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &judge_env);
+    let (task, mut planted) = worker_task("");
+    // What the judge wrote: its completion reason, each verdict's reason, a
+    // requested assessment, and what its harness child printed.
+    planted.extend(
+        [
+            "judge-completion",
+            "judge-verdict",
+            "judge-assessment",
+            "judge-harness-stderr",
+            "persona",
+            "criterion",
+            "eval-criterion",
+            "assessment-request",
+        ]
+        .iter()
+        .map(|what| canary(what)),
+    );
+    let yaml = split_yaml(
+        &task,
+        &worker,
+        &judge,
+        &format!(
+            "user:\n  persona: \"A reviewer. {}\"\n  done_when: \"{}\"\n  max_turns: 3\n\
+             evals:\n  - criterion: \"{}\"\nassessment: \"{}\"\n",
+            canary("persona"),
+            canary("criterion"),
+            canary("eval-criterion"),
+            canary("assessment-request"),
+        ),
+    );
+    let config = sandbox.config(&yaml);
+
+    // `--format json`: the report, and nothing on stderr.
+    let json = sandbox.onejudge(&["run", &config, "--format", "json"], &[]);
+    assert_eq!(json.status.code(), Some(0), "{}", streams(&json));
+    assert_clean(
+        "stdout under --format json",
+        &String::from_utf8_lossy(&json.stdout),
+    );
+    assert_clean(
+        "stderr under --format json",
+        &String::from_utf8_lossy(&json.stderr),
+    );
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_sealed_shape(&report, "completed", None);
+    assert_eq!(report["verdicts"].as_array().unwrap().len(), 2, "{report}");
+    assert_eq!(report["verdicts"][0]["verdict"]["value"], true, "{report}");
+    // Classification and activity survive: who ran, how it ended, how long.
+    let attribution = &report["telemetry"]["attribution"];
+    assert_eq!(attribution[0]["ran"], "claude-code:cleared", "{report}");
+    assert_eq!(attribution[0]["candidates"][0]["exit_code"], 0, "{report}");
+    assert_eq!(
+        report["judge_decisions"][0]["decisions"][0]["decision"], "done",
+        "{report}"
+    );
+
+    // The judge read the worker in full: it is inside the same domain.
+    let judged: Vec<String> = sandbox
+        .prompts()
+        .iter()
+        .filter(|turn| turn["side"] == "judge")
+        .map(|turn| turn["prompt"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!judged.is_empty(), "no judge turn ran");
+    for needle in [&planted[1], &planted[3], &planted[4]] {
+        assert!(
+            judged[0].contains(needle.as_str()),
+            "the judge was not shown `{needle}`: {}",
+            judged[0]
+        );
+    }
+    // And where its evidence names history, it names the sealed one.
+    assert!(
+        judged[0].contains(&format!("oneharness history show --domain {DOMAIN} ")),
+        "{}",
+        judged[0]
+    );
+
+    // Everything planted reads back from the sealed report, in the domain.
+    let full = unseal(&domain, &reference_of(&report));
+    assert_kept(&full, &planted);
+    let full: serde_json::Value = serde_json::from_str(full.trim()).unwrap();
+    assert_eq!(
+        full["report"]["completion_reason"],
+        canary("judge-completion"),
+        "the full report keeps the supervisor's explanation"
+    );
+    assert!(
+        !full["report"]["transcript"]["messages"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "the full report keeps the transcript"
+    );
+
+    // `--stream`: every event line and the terminal report.
+    let stream = sandbox.onejudge(&["run", &config, "--format", "json", "--stream"], &[]);
+    assert_eq!(stream.status.code(), Some(0), "{}", streams(&stream));
+    assert_clean("the --stream protocol", &streams(&stream));
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&stream.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let events: Vec<&serde_json::Value> = lines
+        .iter()
+        .filter(|line| line["type"] == "event")
+        .collect();
+    assert_eq!(events.len(), 2, "a tool call and its result: {lines:?}");
+    assert_eq!(
+        events[0]["event"],
+        serde_json::json!({"kind": "tool_call", "index": events[0]["event"]["index"]}),
+        "an event is that it happened, and nothing of what"
+    );
+    let last = lines.last().unwrap();
+    assert_eq!(last["type"], "result");
+    assert_sealed_shape(&last["report"], "completed", None);
+
+    // `--format text`: each turn drawn, with no word of it.
+    let text = sandbox.onejudge(&["run", &config], &[]);
+    assert_eq!(text.status.code(), Some(0), "{}", streams(&text));
+    let drawn = streams(&text);
+    assert_clean("--format text", &drawn);
+    assert!(drawn.contains("turn 1 · worker"), "{drawn}");
+    assert!(drawn.contains("done: completed after 1 turn"), "{drawn}");
+    assert!(
+        drawn.contains(&format!("Sealed: domain {DOMAIN}")),
+        "{drawn}"
+    );
+
+    // The watch store, `onejudge watch`, and the shared oneharness history.
+    assert_clean("onejudge watch", &sandbox.watched("sealed-journey"));
+    sandbox.assert_shared_places_are_clean();
+    assert!(
+        !Sandbox::read_tree(&sandbox.shared_history()).is_empty(),
+        "the shared history records that the turns happened"
+    );
+
+    // The library seam an embedder drives: report, observations, summary.
+    let embedded = embed(sandbox.plan(&yaml).expect("one domain"));
+    assert_clean("the library seam", &embedded.everything());
+    let summary = embedded.result.as_ref().expect("the run completes");
+    assert!(summary.completed);
+    let report = serde_json::to_value(&summary.report).unwrap();
+    assert_sealed_shape(&report, "completed", None);
+    assert_kept(&unseal(&domain, &reference_of(&report)), &planted);
+    assert!(
+        embedded
+            .observations
+            .iter()
+            .any(|seen| seen.contains("\"type\":\"turn_opened\"")),
+        "an embedder still sees the conversation move: {:?}",
+        embedded.observations
+    );
+    assert!(
+        embedded
+            .observations
+            .iter()
+            .any(|seen| seen.contains("\"type\":\"action\"")),
+        "{:?}",
+        embedded.observations
+    );
+    // Every area the runs opened is gone with them.
+    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+}
+
+/// A failed `--format json` run: exit 2, the failure document on stdout, and
+/// the error on stderr — each carrying `classification` and no planted string.
+#[track_caller]
+fn assert_classified_failure(output: &Output, classification: &str) -> serde_json::Value {
+    assert_eq!(output.status.code(), Some(2), "{}", streams(output));
+    assert_clean("a failed run's streams", &streams(output));
+    let failure: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("no failure document ({e}): {}", streams(output)));
+    let message = failure["error"]["message"].as_str().unwrap();
+    assert!(message.ends_with(classification), "{message}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .ends_with(classification),
+        "{}",
+        streams(output)
+    );
+    assert_eq!(failure["domain"], DOMAIN, "{failure}");
+    assert_no_path(&failure, &failure);
+    failure
+}
+
+#[test]
+fn a_sealed_conversation_whose_harness_side_fails_names_the_side_and_its_exit_only() {
+    let sandbox = Sandbox::new("sealed-harness-fails");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
+    let (task, mut planted) = worker_task(&format!(" [[die:3:{}]]", canary("failure-words")));
+    planted.push(canary("failure-words"));
+    // The reply is never given: the harness dies first.
+    planted.retain(|what| what != &canary("worker-reply"));
+    let yaml = split_yaml(&task, &worker, &judge, USER);
+    let config = sandbox.config(&yaml);
+
+    let json = sandbox.onejudge(&["run", &config, "--format", "json"], &[]);
+    let failure = assert_classified_failure(&json, "status=exit:3");
+    // The kind is oneharness's classification of the failure, whatever it read
+    // it from; the message is that, the side's label and the exit — no more.
+    let classification = format!(
+        "sealed side worker failed: kind={} status=exit:3",
+        failure["error"]["kind"]
+            .as_str()
+            .expect("a classified failure")
+    );
+    assert_eq!(
+        failure["error"]["message"],
+        format!("run failed: provider error (respond): {classification}"),
+        "{failure}"
+    );
+    let classification = classification.as_str();
+    let full = unseal(&domain, &reference_of(&failure));
+    assert_kept(&full, &planted);
+
+    for format in [vec!["--format", "json", "--stream"], vec![]] {
+        let mut args = vec!["run", config.as_str()];
+        args.extend(format);
+        let output = sandbox.onejudge(&args, &[]);
+        assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+        assert_clean("a failed run's streams", &streams(&output));
+        assert!(
+            streams(&output).contains(classification),
+            "{}",
+            streams(&output)
+        );
+    }
+    assert_clean("onejudge watch", &sandbox.watched("sealed-journey"));
+    sandbox.assert_shared_places_are_clean();
+
+    let embedded = embed(sandbox.plan(&yaml).unwrap());
+    assert_clean("the library seam", &embedded.everything());
+    let Err(failure) = &embedded.result else {
+        panic!("the harness side failed")
+    };
+    assert!(
+        failure.error.to_string().ends_with(classification),
+        "{}",
+        failure.error
+    );
+    let reference = failure.sealed_report.as_ref().expect("the failure is kept");
+    assert_kept(&unseal(&domain, reference), &planted);
+    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+}
+
+#[test]
+fn a_sealed_chain_that_falls_back_to_its_next_twin_says_only_that_it_did() {
+    let sandbox = Sandbox::new("sealed-fallback");
+    let domain = sandbox.init_domain(DOMAIN);
+    // The first cleared twin refuses for quota, in its own words; the second
+    // serves the turn.
+    let refusing = [("ONEJUDGE_FAKE_HARNESS_QUOTA", "1".to_string())];
+    let worker = sandbox.chain_config(
+        "worker.toml",
+        Some(DOMAIN),
+        &[DOMAIN],
+        &[("first", &refusing), ("second", &[])],
+    );
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
+    let (task, planted) = worker_task("");
+    let yaml = split_yaml(&task, &worker, &judge, USER);
+    let refusal_words = "quota exhausted";
+
+    let json = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
+    assert_eq!(json.status.code(), Some(0), "{}", streams(&json));
+    assert_clean("stdout and stderr", &streams(&json));
+    assert!(
+        !streams(&json).contains(refusal_words),
+        "{}",
+        streams(&json)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_sealed_shape(&report, "completed", None);
+    let turn = &report["telemetry"]["attribution"][0];
+    assert_eq!(turn["ran"], "claude-code:second", "{report}");
+    assert_eq!(
+        turn["fell_through"][0]["harness"], "claude-code:first",
+        "{report}"
+    );
+    // oneharness's own classification of the refusal, as a token.
+    assert_eq!(turn["fell_through"][0]["reason"], "rate-limit", "{report}");
+    assert_eq!(
+        turn["candidates"][0]["failure_kind"], "rate_limit",
+        "{report}"
+    );
+    assert!(turn["candidates"][0].get("error").is_none(), "{report}");
+
+    let full = unseal(&domain, &reference_of(&report));
+    assert_kept(&full, &planted);
+    assert!(
+        full.contains(refusal_words),
+        "the twin's own words are kept"
+    );
+
+    assert_clean("onejudge watch", &sandbox.watched("sealed-journey"));
+    assert!(!sandbox.watched("sealed-journey").contains(refusal_words));
+    sandbox.assert_shared_places_are_clean();
+    for (path, text) in Sandbox::read_tree(&sandbox.shared_history()) {
+        assert!(!text.contains(refusal_words), "{}", path.display());
+    }
+
+    let embedded = embed(sandbox.plan(&yaml).unwrap());
+    assert_clean("the library seam", &embedded.everything());
+    assert!(!embedded.everything().contains(refusal_words));
+    assert!(embedded.result.is_ok());
+}
+
+/// A plan of one harness worker and one command judge labelled `scan`.
+fn scanned_yaml(task: &str, worker: &Path, scan: &[String], body: &str) -> String {
+    format!(
+        "task: {task:?}\nsession: sealed-journey\nprovider:\n  kind: split\n  skill:\n    \
+         kind: oneharness\n    worker_config: {:?}\n  judges:\n    - kind: command\n      \
+         label: scan\n      command: {scan:?}\n{body}",
+        worker.display().to_string(),
+    )
+}
+
+/// The strings the `scan` command judge plants, by name.
+fn scan_says(what: &str) -> String {
+    canary(&format!("scan-{what}"))
+}
+
+#[test]
+fn a_command_judges_answer_reaches_the_sealed_worker_and_nothing_else_does() {
+    let sandbox = Sandbox::new("sealed-scan-continues");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let scan = sandbox.command_judge("scan", "continue-once");
+    let (task, mut planted) = worker_task("");
+    planted.extend(["stderr", "message", "reason", "done-reason"].map(scan_says));
+    let yaml = scanned_yaml(&task, &worker, &scan, USER);
+
+    let json = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
+    assert_eq!(json.status.code(), Some(0), "{}", streams(&json));
+    assert_clean("stdout and stderr", &streams(&json));
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_sealed_shape(&report, "completed", None);
+    let decisions: Vec<&str> = report["judge_decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|turn| turn["decisions"][0]["decision"].as_str().unwrap())
+        .collect();
+    assert_eq!(decisions, ["continue", "done"], "{report}");
+    assert_eq!(
+        report["judge_decisions"][0]["decisions"][0]["judge"],
+        "scan"
+    );
+    assert_eq!(
+        report["judge_decisions"][0]["decisions"][0]["kind"],
+        "command"
+    );
+
+    // The judge's message is the worker's next turn, in full: both are inside
+    // the domain.
+    let handed: Vec<String> = sandbox
+        .prompts()
+        .iter()
+        .filter(|turn| turn["side"] == "worker")
+        .map(|turn| turn["prompt"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(handed.len(), 2, "{handed:?}");
+    assert!(handed[1].contains(&scan_says("message")), "{}", handed[1]);
+
+    assert_kept(&unseal(&domain, &reference_of(&report)), &planted);
+    assert_clean("onejudge watch", &sandbox.watched("sealed-journey"));
+    sandbox.assert_shared_places_are_clean();
+
+    let embedded = embed(sandbox.plan(&yaml).unwrap());
+    assert_clean("the library seam", &embedded.everything());
+    assert!(embedded.result.is_ok());
+}
+
+#[test]
+fn a_command_judge_that_exits_after_printing_fails_the_run_by_its_label_and_exit() {
+    let sandbox = Sandbox::new("sealed-scan-exits");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let scan = sandbox.command_judge("scan", "exit");
+    let (task, mut planted) = worker_task("");
+    planted.extend(["stderr", "stdout"].map(scan_says));
+    let yaml = scanned_yaml(&task, &worker, &scan, USER);
+    let config = sandbox.config(&yaml);
+    let classification = "sealed side judge[scan] failed: kind=protocol status=exit:3";
+
+    let json = sandbox.onejudge(&["run", &config, "--format", "json"], &[]);
+    let failure = assert_classified_failure(&json, classification);
+    assert_eq!(failure["error"]["kind"], "protocol", "{failure}");
+    assert_eq!(
+        failure["judge_decisions"][0]["decisions"][0],
+        serde_json::json!({"judge": "scan", "kind": "command", "decision": "error", "reason": ""}),
+        "the failed decision is on the record, without its words"
+    );
+    assert_kept(&unseal(&domain, &reference_of(&failure)), &planted);
+
+    for format in [vec!["--format", "json", "--stream"], vec![]] {
+        let mut args = vec!["run", config.as_str()];
+        args.extend(format);
+        let output = sandbox.onejudge(&args, &[]);
+        assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+        assert_clean("a failed run's streams", &streams(&output));
+        assert!(
+            streams(&output).contains(classification),
+            "{}",
+            streams(&output)
+        );
+    }
+    assert_clean("onejudge watch", &sandbox.watched("sealed-journey"));
+    sandbox.assert_shared_places_are_clean();
+
+    let embedded = embed(sandbox.plan(&yaml).unwrap());
+    assert_clean("the library seam", &embedded.everything());
+    let Err(failure) = &embedded.result else {
+        panic!("the judge exited non-zero")
+    };
+    assert!(
+        failure.error.to_string().ends_with(classification),
+        "{}",
+        failure.error
+    );
+    let reference = failure.sealed_report.as_ref().expect("the failure is kept");
+    assert_kept(&unseal(&domain, reference), &planted);
+}
+
+#[test]
+fn a_sealed_conversations_termination_reasons_leave_only_as_fixed_classifications() {
+    let sandbox = Sandbox::new("sealed-terminations");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let (task, _) = worker_task("");
+
+    // The judge answers `completion:false` until the turn cap.
+    let finding = canary("finding");
+    let unsatisfied = sandbox.harness_config(
+        "unsatisfied.toml",
+        Some(DOMAIN),
+        &[DOMAIN],
+        &[(
+            "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER",
+            format!("fail:{finding}"),
+        )],
+    );
+    let capped = split_yaml(
+        &task,
+        &worker,
+        &unsatisfied,
+        "user:\n  persona: \"A reviewer.\"\n  max_turns: 2\n",
+    );
+    // The judge judges the work incomplete and names no next instruction, in
+    // words of its own: the run settles on them.
+    let scan = sandbox.command_judge("scan", "no-instruction");
+    let settled = scanned_yaml(&task, &worker, &scan, USER);
+
+    for (case, yaml, completion, settlement, kept) in [
+        (
+            "the turn limit",
+            &capped,
+            "turn-limit",
+            None,
+            finding.clone(),
+        ),
+        (
+            "a settlement",
+            &settled,
+            "not-completed",
+            Some("no-instruction"),
+            scan_says("settle-reason"),
+        ),
+    ] {
+        let json = sandbox.onejudge(&["run", &sandbox.config(yaml), "--format", "json"], &[]);
+        assert_eq!(json.status.code(), Some(1), "{case}: {}", streams(&json));
+        assert_clean(case, &streams(&json));
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_sealed_shape(&report, completion, settlement);
+
+        let full = unseal(&domain, &reference_of(&report));
+        assert_kept(&full, std::slice::from_ref(&kept));
+        let full: serde_json::Value = serde_json::from_str(full.trim()).unwrap();
+        if settlement.is_some() {
+            assert!(
+                full["report"]["settled_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&kept),
+                "{case}: the full report keeps the settlement's reason"
+            );
+        }
+
+        let text = sandbox.onejudge(&["run", &sandbox.config(yaml)], &[]);
+        assert_clean(case, &streams(&text));
+        assert_clean(case, &sandbox.watched("sealed-journey"));
+        sandbox.assert_shared_places_are_clean();
+
+        let embedded = embed(sandbox.plan(yaml).unwrap());
+        assert_clean(case, &embedded.everything());
+        let summary = embedded
+            .result
+            .as_ref()
+            .expect("the run ends with a report");
+        assert!(!summary.completed, "{case}");
+        assert_sealed_shape(
+            &serde_json::to_value(&summary.report).unwrap(),
+            completion,
+            settlement,
+        );
+    }
+}

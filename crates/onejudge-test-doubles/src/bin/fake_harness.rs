@@ -50,7 +50,9 @@
 //! ignore it. `ONEJUDGE_FAKE_HARNESS_PROMPT_LOG` names a file every invocation
 //! appends `{"side":"worker"|"judge","prompt":…,"cwd":…}` to, so a journey asserts
 //! what a party was handed and the directory it ran in — and that a party was
-//! never invoked at all.
+//! never invoked at all. Each line also carries `"env"`: the variables
+//! `ONEJUDGE_FAKE_HARNESS_LOG_ENV` names (comma-separated) as this harness was
+//! started with them, so a journey asserts the environment oneharness gave it.
 //!
 //! `ONEJUDGE_FAKE_HARNESS_FILE_CONVERSATIONS=1` files each claude-code turn where
 //! Claude Code files its conversations, under a token of its own, so `oneharness
@@ -241,9 +243,23 @@ fn main() {
         let cwd = std::env::current_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_default();
+        // The variables `ONEJUDGE_FAKE_HARNESS_LOG_ENV` names (comma-separated),
+        // as this harness was started with them: `null` for one it was not given.
+        let env: serde_json::Map<String, serde_json::Value> =
+            std::env::var("ONEJUDGE_FAKE_HARNESS_LOG_ENV")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|name| !name.is_empty())
+                .map(|name| {
+                    (
+                        name.to_string(),
+                        serde_json::json!(std::env::var(name).ok()),
+                    )
+                })
+                .collect();
         log_event(
             &path,
-            &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd}),
+            &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd, "env": env}),
         );
     }
     let scripted = if evaluator {
