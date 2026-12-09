@@ -473,12 +473,18 @@ fn assert_kept(full: &str, planted: &[String]) {
 
 /// The live areas left under `domain`'s root, besides the opener's own.
 fn live_areas(sandbox: &Sandbox, domain: &str) -> Vec<PathBuf> {
+    // oneharness resolves a domain's root before opening an area in it, so the
+    // opener's area is spelled as the filesystem resolves it (`/private/tmp` on
+    // macOS) while `domain_root` is spelled `/tmp`: compare both resolved.
     let opener = sandbox
         .inside
         .borrow()
         .as_ref()
-        .map(|live| live.path().to_path_buf());
-    std::fs::read_dir(sandbox.domain_root(domain).join("live"))
+        .map(|live| std::fs::canonicalize(live.path()).expect("the opener's area exists"));
+    let Ok(live) = std::fs::canonicalize(sandbox.domain_root(domain).join("live")) else {
+        return Vec::new();
+    };
+    std::fs::read_dir(live)
         .map(|entries| {
             entries
                 .flatten()
