@@ -1220,6 +1220,54 @@ fn a_sealed_conversation_whose_harness_side_fails_names_the_side_and_its_exit_on
 }
 
 #[test]
+fn a_sealed_side_whose_credential_the_domain_refuses_fails_classified_as_billing() {
+    // The domain bills by API key and the harness answers the handshake as a
+    // subscription account: oneharness refuses before the prompt leaves, and
+    // the run fails naming the side, classified as oneharness classified it —
+    // never `auth`, since the credential is present and valid.
+    let sandbox = Sandbox::new("sealed-billing-refused");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
+    let (task, _) = worker_task("");
+    let config = sandbox.config(&split_yaml(&task, &worker, &judge, USER));
+    let account = [(
+        "ONEJUDGE_FAKE_HARNESS_ACCOUNT".to_string(),
+        "subscription".to_string(),
+    )];
+
+    for (format, flags) in FORMATS {
+        let mut args = vec!["run", config.as_str()];
+        args.extend(flags);
+        let run = swept_run(
+            &sandbox,
+            &domain,
+            format,
+            sandbox.onejudge(&args, &account),
+            2,
+            &[],
+        );
+        assert!(
+            streams(&run.output).contains("sealed side worker failed: kind=other"),
+            "{format}: {}",
+            streams(&run.output)
+        );
+        // No environment category onejudge names fits, so the kind is `other`;
+        // what was refused reaches the attribution as oneharness spells it.
+        let document = &run.document;
+        assert_eq!(document["error"]["kind"], "other", "{format}: {document}");
+        let refused = &document["telemetry"]["attribution"][0]["candidates"][0];
+        assert_eq!(refused["failure_kind"], "billing", "{format}: {document}");
+    }
+    assert!(
+        sandbox.prompts().is_empty(),
+        "the prompt never left: {:?}",
+        sandbox.prompts()
+    );
+    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+}
+
+#[test]
 fn a_sealed_chain_that_falls_back_to_its_next_twin_says_only_that_it_did() {
     let sandbox = Sandbox::new("sealed-fallback");
     let domain = sandbox.init_domain(DOMAIN);

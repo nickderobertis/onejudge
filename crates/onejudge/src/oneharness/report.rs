@@ -943,6 +943,7 @@ mod tests {
             (FailureKind::ModelMismatch, ProviderErrorKind::Other),
             (FailureKind::AppServerLost, ProviderErrorKind::Other),
             (FailureKind::UnsupportedInput, ProviderErrorKind::Other),
+            (FailureKind::Billing, ProviderErrorKind::Other),
         ] {
             assert_eq!(classify(kind), expected);
             // The token onejudge surfaces is oneharness's own wire spelling.
