@@ -2113,3 +2113,102 @@ fn a_sealed_conversation_does_not_export_its_area_over_a_running_unsealed_one() 
             .completed
     );
 }
+
+#[test]
+fn a_sealed_run_whose_domain_stops_holding_it_fails_without_handing_back_a_report() {
+    let sandbox = Sandbox::new("sealed-store-lost");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let (task, _) = worker_task("");
+    let key = sandbox.root.join(format!("{DOMAIN}.key"));
+    // A judge that passes the work and, as it does, takes the domain's key away:
+    // the conversation finishes with nowhere to keep its full report.
+    let thief = sandbox.script(
+        "thief.sh",
+        &format!(
+            "IFS= read -r request\nrm -f {:?}\nprintf '%s\\n' '{{\"completion\":true,\"reason\":{:?}}}'\n",
+            key.display().to_string(),
+            canary("thief-reason"),
+        ),
+    );
+    let yaml = scanned_yaml(&task, &worker, &[thief.display().to_string()], USER);
+    let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
+    assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+    assert_clean("stdout and stderr", &streams(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        format!("onejudge: sealed conversation cannot use domain `{DOMAIN}`: key")
+    );
+    // No report in any shape: a shape with no full copy behind it is not one.
+    let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(failure.get("transcript").is_none(), "{failure}");
+    assert!(failure.get("sealed_report").is_none(), "{failure}");
+    assert_no_path(&failure, &failure);
+    sandbox.assert_shared_places_are_clean();
+    assert!(
+        live_areas(&sandbox, DOMAIN).is_empty(),
+        "the area outlived the failure"
+    );
+
+    // An opener's area that is no longer one: refused before any turn.
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::remove_file(sandbox.prompt_log()).unwrap();
+    let gone = domain.open_live("gone").unwrap();
+    let handed = gone.child_env();
+    gone.close().unwrap();
+    let output = sandbox.onejudge(&["run", &sandbox.config(&yaml)], &handed);
+    assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        format!("onejudge: sealed conversation cannot use domain `{DOMAIN}`: invalid")
+    );
+    assert!(sandbox.prompts().is_empty(), "a harness was started");
+}
+
+/// A spawn hook that names one group for every process it is offered, and
+/// remembers which ops it was offered.
+#[derive(Default)]
+struct Grouping {
+    offered: std::sync::Mutex<Vec<String>>,
+}
+
+impl onejudge::SpawnHook for Grouping {
+    fn spawned(
+        &self,
+        _child: &std::process::Child,
+        context: &onejudge::SpawnContext<'_>,
+    ) -> std::io::Result<Option<String>> {
+        self.offered.lock().unwrap().push(context.op.to_string());
+        Ok(Some("embedder-group".to_string()))
+    }
+}
+
+#[test]
+fn a_sealed_plans_spawn_hook_is_offered_its_command_judge_and_no_harness() {
+    let sandbox = Sandbox::new("sealed-hook");
+    let domain = sandbox.init_domain(DOMAIN);
+    let yaml = recording_panel(&sandbox, &domain, true, "complete");
+    let hook = std::sync::Arc::new(Grouping::default());
+    let embedded = embed(sandbox.plan(&yaml).unwrap().with_spawn_hook(hook.clone()));
+    // The harness turns still ran in process, where their content is: the judge
+    // read the worker.
+    let summary = embedded.result.as_ref().expect("the sealed run completes");
+    assert!(summary.completed);
+    assert!(sandbox.prompts().iter().any(|turn| turn["side"] == "judge"));
+    // What the hook was offered is the command judge's process, and its group is
+    // reported without the program it ran.
+    let offered = hook.offered.lock().unwrap().clone();
+    assert!(
+        !offered.is_empty() && offered.iter().all(|op| op == "supervisor"),
+        "{offered:?}"
+    );
+    let processes = &summary.report.processes;
+    assert_eq!(processes.len(), offered.len(), "{processes:?}");
+    for process in processes {
+        assert_eq!(process.group.as_deref(), Some("embedder-group"));
+        assert_eq!(process.judge.as_deref(), Some("scan"));
+        assert_eq!(process.program, "");
+    }
+    assert_clean("the library seam", &embedded.everything());
+}

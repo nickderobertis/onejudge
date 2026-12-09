@@ -766,7 +766,11 @@ impl OneharnessProvider {
             Ok(posture) => Some(posture),
             Err(e) => {
                 // oneharness's words name the configuration; in a sealed
-                // conversation only that the posture is unknown leaves.
+                // conversation only that the posture is unknown leaves. Not
+                // driven end to end: a sealed plan is refused at resolution when
+                // this configuration is unreadable, so reaching this arm needs
+                // the file to change under a running conversation. The sealed
+                // message interpolates nothing, which is the whole property.
                 match &self.seal {
                     Some(_) => eprintln!(
                         "onejudge: warning — the judge's posture is unknown, so none is recorded"
@@ -859,6 +863,9 @@ impl OneharnessProvider {
         let reason = reason.into();
         // A refusal is oneharness's own words, which can name a socket inside
         // the live area: a sealed conversation says only that there is none.
+        // Not driven end to end: the one harness oneharness runs sealed
+        // (Claude Code) is controllable, so no sealed turn is refused control;
+        // the sealed message interpolates only the party's fixed name.
         match &self.seal {
             Some(_) => eprintln!(
                 "onejudge: warning — no out-of-band turn control for this run's {} side",

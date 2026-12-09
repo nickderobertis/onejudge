@@ -1226,7 +1226,11 @@ fn execute(
     match sealing.close() {
         Ok(()) => outward,
         // Plaintext left in a live area is a failure of the seal, whatever the
-        // conversation itself came to.
+        // conversation itself came to. Not driven end to end: an area this
+        // process created a moment ago fails to be removed only under a
+        // filesystem fault, which a test would have to inject beneath
+        // oneharness; what is returned is already-shaped fields and a
+        // `SealError`, which carries no content by construction.
         Err(error) => Err(Box::new(match outward {
             Ok(summary) => RunFailure {
                 error: error.into(),
@@ -1390,6 +1394,10 @@ impl Sealing {
                     kind,
                 })
             }
+            // The three arms below are not each driven end to end: every one
+            // replaces the words with a fixed string, so there is no input for
+            // a journey to vary; the provider arm above is the one that reads
+            // anything, and `sealed.rs`'s journeys hold it.
             CliError::Engine(crate::Error::Invalid(_)) => {
                 CliError::Engine(crate::Error::Invalid(format!("{FAILED}: kind=invalid")))
             }
