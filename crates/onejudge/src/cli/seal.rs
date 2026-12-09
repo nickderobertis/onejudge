@@ -16,19 +16,33 @@ use super::config::{ProviderKind, ProviderSpec};
 use super::CliError;
 use crate::idle_compact::SideConfigs;
 
-/// Each side of a conversation whose sides resolved to different domains: the
-/// worker and every harness judge, with the domain each resolved to (`None`:
-/// unsealed).
+/// One harness side of a conversation and the domain it resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SealedSides(pub Vec<(String, Option<String>)>);
+pub struct SideDomain {
+    /// `worker`, or `judge[<label>]`.
+    pub side: String,
+    /// The domain the side's oneharness configuration seals it in, or `None`
+    /// for an unsealed side.
+    pub domain: Option<String>,
+}
+
+/// Each side of a conversation whose sides resolved to different domains: the
+/// worker first, then every harness judge in list order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedSides(pub Vec<SideDomain>);
 
 impl std::fmt::Display for SealedSides {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (index, (side, domain)) in self.0.iter().enumerate() {
+        for (index, resolved) in self.0.iter().enumerate() {
             if index > 0 {
                 f.write_str(" ")?;
             }
-            write!(f, "{side}={}", domain.as_deref().unwrap_or("none"))?;
+            write!(
+                f,
+                "{}={}",
+                resolved.side,
+                resolved.domain.as_deref().unwrap_or("none")
+            )?;
         }
         Ok(())
     }
@@ -127,10 +141,32 @@ fn harness_config(side: &Side<'_>, worktree: &Path) -> Loaded {
         Ok(files) => files,
         Err(e) => return unreadable(e.to_string()),
     };
-    match oneharness_core::io::config::load(&files, false, worktree) {
-        Ok(loaded) => Loaded::Config(Box::new(loaded.config)),
-        Err(e) => unreadable(e.to_string()),
+    match layered(&files, worktree) {
+        Ok(config) => Loaded::Config(Box::new(config)),
+        Err(e) => unreadable(e),
     }
+}
+
+/// `files` layered as oneharness layers them, its environment overrides read
+/// from the environment this process was started with — never from a live
+/// area onejudge exported for another conversation of the same process.
+fn layered(
+    files: &[std::path::PathBuf],
+    worktree: &Path,
+) -> Result<oneharness_core::domain::config::FileConfig, String> {
+    use oneharness_core::domain::config::{from_env, merge, FileConfig, ENV_SOURCE};
+    let layers = oneharness_core::io::config::load_layers(files, false, worktree)
+        .map_err(|e| e.to_string())?;
+    let mut config = layers
+        .into_iter()
+        .filter(|(source, _)| source != ENV_SOURCE)
+        .fold(FileConfig::default(), |config, (_, layer)| {
+            merge(config, layer)
+        });
+    if let Some(environment) = from_env(crate::sealed::ambient)? {
+        config = merge(config, environment);
+    }
+    Ok(config)
 }
 
 /// The domain `provider`'s conversation is sealed in when its sides run in
@@ -159,7 +195,8 @@ pub(crate) fn resolve(
         .iter()
         .map(|side| harness_config(side, worktree))
         .collect();
-    let from_environment = std::env::var("ONEHARNESS_DOMAIN").is_ok_and(|name| !name.is_empty());
+    let from_environment =
+        crate::sealed::ambient("ONEHARNESS_DOMAIN").is_some_and(|name| !name.is_empty());
     let sealed = from_environment
         || loaded
             .iter()
@@ -174,7 +211,7 @@ pub(crate) fn resolve(
         let kind = side.spec.kind();
         if (side.worker && kind == ProviderKind::Command) || kind == ProviderKind::Llmlint {
             return Err(CliError::SealedSideRefused {
-                kind: kind.as_str(),
+                kind,
                 label: side.label.clone(),
             });
         }
@@ -189,15 +226,21 @@ pub(crate) fn resolve(
         return Err(CliError::Config(refusal));
     }
 
-    let resolved: Vec<(String, Option<String>)> = sides
+    let resolved: Vec<SideDomain> = sides
         .iter()
         .zip(&loaded)
         .filter_map(|(side, config)| match config {
-            Loaded::Config(config) => Some((side.name.clone(), config.domain.clone())),
+            Loaded::Config(config) => Some(SideDomain {
+                side: side.name.clone(),
+                domain: config.domain.clone(),
+            }),
             _ => None,
         })
         .collect();
-    if resolved.windows(2).any(|pair| pair[0].1 != pair[1].1) {
+    if resolved
+        .windows(2)
+        .any(|pair| pair[0].domain != pair[1].domain)
+    {
         return Err(CliError::SealedSidesDiffer(SealedSides(resolved)));
     }
 
@@ -243,10 +286,14 @@ mod tests {
 
     #[test]
     fn differing_sides_render_each_side_and_its_domain() {
+        let side = |side: &str, domain: Option<&str>| SideDomain {
+            side: side.into(),
+            domain: domain.map(String::from),
+        };
         let sides = SealedSides(vec![
-            ("worker".into(), Some("acme".into())),
-            ("judge[review]".into(), None),
-            ("judge[scan]".into(), Some("other".into())),
+            side("worker", Some("acme")),
+            side("judge[review]", None),
+            side("judge[scan]", Some("other")),
         ]);
         assert_eq!(
             CliError::SealedSidesDiffer(sides).to_string(),
@@ -258,7 +305,7 @@ mod tests {
     fn a_refused_side_is_named_by_kind_and_label() {
         assert_eq!(
             CliError::SealedSideRefused {
-                kind: "command",
+                kind: ProviderKind::Command,
                 label: "worker".into()
             }
             .to_string(),

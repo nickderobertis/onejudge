@@ -622,19 +622,44 @@ const SETTLED_NO_INSTRUCTION: &str =
     "the supervisor judged the work incomplete but gave no next instruction";
 const SETTLED_UNPARSEABLE: &str = "the supervisor's answer did not parse as a decision";
 
-/// The kind of the settlement `reason` records: `noop`, `turn-limit`,
-/// `no-instruction` or `unparseable` — what a sealed report's `settled_reason`
-/// holds in place of the reason itself.
-pub(crate) fn settlement_kind(reason: &str) -> &'static str {
-    [
-        (SETTLED_NOOP, "noop"),
-        (SETTLED_TURN_CAP, "turn-limit"),
-        (SETTLED_NO_INSTRUCTION, "no-instruction"),
-        (SETTLED_UNPARSEABLE, "unparseable"),
-    ]
-    .into_iter()
-    .find_map(|(opening, kind)| reason.starts_with(opening).then_some(kind))
-    .unwrap_or("settled")
+/// The kind of a settlement — what a sealed report's `settled_reason` holds in
+/// place of the reason itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settlement {
+    /// The exchanges stopped moving.
+    Noop,
+    /// The turn cap's closing decision, taken with a note in hand, wanted more.
+    TurnLimit,
+    /// The supervisor judged the work incomplete and named no next instruction.
+    NoInstruction,
+    /// The supervisor's answer never parsed as a decision.
+    Unparseable,
+}
+
+impl Settlement {
+    /// The settlement `reason` records. Every reason the engine writes opens
+    /// with one of the four openings above; one that does not was written by
+    /// something else, and reads as the settlement that names nobody's words.
+    pub(crate) fn of(reason: &str) -> Self {
+        [
+            (SETTLED_TURN_CAP, Settlement::TurnLimit),
+            (SETTLED_NO_INSTRUCTION, Settlement::NoInstruction),
+            (SETTLED_UNPARSEABLE, Settlement::Unparseable),
+        ]
+        .into_iter()
+        .find_map(|(opening, kind)| reason.starts_with(opening).then_some(kind))
+        .unwrap_or(Settlement::Noop)
+    }
+
+    /// The token on the wire.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Settlement::Noop => "noop",
+            Settlement::TurnLimit => "turn-limit",
+            Settlement::NoInstruction => "no-instruction",
+            Settlement::Unparseable => "unparseable",
+        }
+    }
 }
 
 /// Why a run settled on a supervisor that judged the work incomplete and named no
@@ -1086,7 +1111,9 @@ impl<'a> Engine<'a> {
                             // A settlement's reason can carry the supervisor's
                             // words; a sealed conversation says how it ended in
                             // the fixed classifications its report uses.
-                            (Some(_), Some(settled)) => settlement_kind(settled).to_string(),
+                            (Some(_), Some(settled)) => {
+                                Settlement::of(settled).as_str().to_string()
+                            }
                             (Some(_), None) if outcome.stopped_early => {
                                 crate::sealed::Completion::Interrupted.as_str().to_string()
                             }
@@ -2409,6 +2436,40 @@ mod tests {
     use crate::provider::{JudgeValue, SkillRef, SupervisorTurn, UserTurn};
     use crate::{InvocationTelemetry, TelemetryRole};
     use std::cell::RefCell;
+
+    #[test]
+    fn every_settlement_reason_the_engine_writes_names_its_own_kind() {
+        // The kind is read off the reason's opening, so each reason is built
+        // here the way the loop builds it.
+        assert_eq!(
+            Settlement::of(&no_instruction("not yet")),
+            Settlement::NoInstruction
+        );
+        assert_eq!(
+            Settlement::of(&unparseable("no JSON object", "hm")),
+            Settlement::Unparseable
+        );
+        assert_eq!(
+            Settlement::of(&format!("{SETTLED_TURN_CAP} (3) and the final …")),
+            Settlement::TurnLimit
+        );
+        assert_eq!(
+            Settlement::of(&format!("{SETTLED_NOOP} 3 no-op exchanges")),
+            Settlement::Noop
+        );
+        let tokens: Vec<&str> = [
+            Settlement::Noop,
+            Settlement::TurnLimit,
+            Settlement::NoInstruction,
+            Settlement::Unparseable,
+        ]
+        .map(Settlement::as_str)
+        .into();
+        assert_eq!(
+            tokens,
+            ["noop", "turn-limit", "no-instruction", "unparseable"]
+        );
+    }
 
     #[test]
     fn a_turn_redirected_twice_is_kept_as_the_three_turns_it_was() {

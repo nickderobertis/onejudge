@@ -43,8 +43,11 @@
 //! carries the evidence contract) from the environment — so each judge of a panel
 //! answers differently by its own oneharness config's variant `env`, where a prompt
 //! marker would reach every judge alike: `pass` completes a supervisor decision and
-//! passes a boolean verdict; `fail:FINDING` answers `completion:false` with
-//! `FINDING` as its message and fails a boolean verdict with it as the reason; and
+//! passes a boolean verdict; `pass:WORDS` does the same in words of its own, a
+//! distinct suffix per shape (`-completion`, `-verdict`, `-score`,
+//! `-assessment`); `fail:FINDING` answers `completion:false` with
+//! `FINDING` as its message and fails a boolean verdict with it as the reason;
+//! `raw:TEXT` answers every judge-side turn with `TEXT` as it stands; and
 //! `silent` writes nothing and waits to be reaped — a judge that never answers,
 //! which the judge's oneharness `timeout` turns into a failed turn. Worker turns
 //! ignore it. `ONEJUDGE_FAKE_HARNESS_PROMPT_LOG` names a file every invocation
@@ -687,6 +690,11 @@ fn scripted_judge_answer(prompt: &str) -> Option<String> {
         std::thread::sleep(SILENT_LIMIT);
         fail("the judge never answered, and nothing reaped it");
     }
+    // `raw:TEXT` answers every judge-side turn with `TEXT` as it stands — an
+    // answer in no documented shape, when `TEXT` is prose.
+    if let Some(text) = answer.strip_prefix("raw:") {
+        return Some(text.to_string());
+    }
     let supervisor = prompt.contains("completion supervisor");
     // `pass:WORDS` passes in the judge's own words, each shape's distinct: a
     // journey then knows which of a judge's four answers a string came from.
@@ -707,7 +715,7 @@ fn scripted_judge_answer(prompt: &str) -> Option<String> {
         _ => match answer.strip_prefix("fail:") {
             Some(finding) => Some(finding.to_string()),
             None => fail(&format!(
-                "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER is `{answer}`, not `pass`, `pass:WORDS`, `fail:FINDING` or `silent`"
+                "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER is `{answer}`, not `pass`, `pass:WORDS`, `fail:FINDING`, `raw:TEXT` or `silent`"
             )),
         },
     };

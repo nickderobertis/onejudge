@@ -68,15 +68,63 @@ pub enum SealError {
         /// The domain this conversation resolved to.
         requested: String,
     },
+    /// This process is running an unsealed conversation, and the domain's live
+    /// area would have to be exported into the environment its turns read:
+    /// they would be sealed, or refused, mid-run.
+    #[error(
+        "sealed conversation cannot open domain `{requested}`: this process is running an \
+         unsealed conversation, which the domain's live area would be exported over; run the \
+         sealed conversation in a process of its own"
+    )]
+    BesideUnsealed {
+        /// The domain this conversation resolved to.
+        requested: String,
+    },
+    /// An unsealed conversation was started in a process that has exported a
+    /// domain's live area for a sealed one: its turns would run in that domain.
+    #[error(
+        "unsealed conversation cannot run: this process holds a live area of domain `{held}` \
+         for a sealed conversation, and every turn started here runs in it; run the two in \
+         separate processes"
+    )]
+    BesideSealed {
+        /// The domain whose live area the process holds.
+        held: String,
+    },
     /// The domain could not be used: undeclared, unreadable, or its key is
-    /// unavailable. `kind` is oneharness's own classification.
+    /// unavailable.
     #[error("sealed conversation cannot use domain `{domain}`: {kind}")]
     Domain {
         /// The domain the conversation resolved to.
         domain: String,
-        /// `invalid`, `io`, `key` or `authentication`.
-        kind: &'static str,
+        /// oneharness's own classification of what failed.
+        kind: DomainFailure,
     },
+}
+
+/// Why oneharness could not use a domain — its `DomainError`, which carries no
+/// underlying diagnostics by design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainFailure {
+    /// The declaration, a live area, or a name is not one the domain accepts.
+    Invalid,
+    /// A file of the domain could not be read or written.
+    Io,
+    /// The domain's key is missing or unusable.
+    Key,
+    /// Stored content did not authenticate under the domain's key.
+    Authentication,
+}
+
+impl std::fmt::Display for DomainFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DomainFailure::Invalid => "invalid",
+            DomainFailure::Io => "io",
+            DomainFailure::Key => "key",
+            DomainFailure::Authentication => "authentication",
+        })
+    }
 }
 
 impl SealError {
@@ -84,16 +132,14 @@ impl SealError {
         Self::Domain {
             domain: domain.to_string(),
             kind: match error {
-                DomainError::Invalid => "invalid",
-                DomainError::Io => "io",
-                DomainError::Key => "key",
-                DomainError::Authentication => "authentication",
+                DomainError::Invalid => DomainFailure::Invalid,
+                DomainError::Io => DomainFailure::Io,
+                DomainError::Key => DomainFailure::Key,
+                DomainError::Authentication => DomainFailure::Authentication,
             },
         }
     }
 }
-
-// --- The live area a process holds -----------------------------------------
 
 /// The live area this process holds, and how many conversations share it.
 struct Held {
@@ -106,9 +152,69 @@ struct Held {
     saved: Vec<(String, Option<OsString>)>,
 }
 
+/// What this process's conversations hold of its environment.
+struct Process {
+    held: Option<Held>,
+    /// Unsealed conversations running: each reads the environment an exported
+    /// live area would change under it.
+    unsealed: usize,
+}
+
 /// The one lock every read and write of the live-area environment goes
 /// through, so no two onejudge threads change the process environment at once.
-static HELD: Mutex<Option<Held>> = Mutex::new(None);
+static PROCESS: Mutex<Process> = Mutex::new(Process {
+    held: None,
+    unsealed: 0,
+});
+
+fn process() -> std::sync::MutexGuard<'static, Process> {
+    PROCESS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What `name` held in the environment this process was started with: the
+/// variable itself, unless onejudge exported a live area over it, in which
+/// case what it held before. A plan's domain is resolved from this, so a
+/// conversation is never read as sealed by an area another conversation of the
+/// same process opened.
+pub(crate) fn ambient(name: &str) -> Option<String> {
+    let process = process();
+    let exported = process
+        .held
+        .as_ref()
+        .and_then(|held| held.saved.iter().find(|(saved, _)| saved == name));
+    match exported {
+        Some((_, before)) => before
+            .as_ref()
+            .and_then(|value| value.to_str().map(String::from)),
+        None => std::env::var(name).ok(),
+    }
+}
+
+/// One unsealed conversation's claim that this process's environment stays as
+/// it is while it runs.
+pub(crate) struct Unsealed;
+
+impl Unsealed {
+    /// Start an unsealed conversation, refused in a process that has exported
+    /// a live area: every turn started there would run in that domain.
+    pub(crate) fn enter() -> Result<Self, SealError> {
+        let mut process = process();
+        if let Some(held) = process.held.as_ref().filter(|held| held.owned) {
+            return Err(SealError::BesideSealed {
+                held: held.domain.clone(),
+            });
+        }
+        process.unsealed += 1;
+        Ok(Self)
+    }
+}
+
+impl Drop for Unsealed {
+    fn drop(&mut self) {
+        let mut process = process();
+        process.unsealed = process.unsealed.saturating_sub(1);
+    }
+}
 
 /// One conversation's hold on its domain's live area.
 ///
@@ -127,8 +233,8 @@ impl Scope {
     /// Enter `domain`'s live area: the one this process inherited, else the one
     /// another conversation of this process already opened, else a new one.
     pub(crate) fn enter(domain: &Domain) -> Result<Self, SealError> {
-        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(current) = held.as_mut() {
+        let mut process = process();
+        if let Some(current) = process.held.as_mut() {
             if current.domain != domain.name() {
                 return Err(SealError::OtherDomainHeld {
                     held: current.domain.clone(),
@@ -145,6 +251,11 @@ impl Scope {
         let (live, owned, saved) = match domain.inherited_live().map_err(failed)? {
             Some(live) => (live, false, Vec::new()),
             None => {
+                if process.unsealed > 0 {
+                    return Err(SealError::BesideUnsealed {
+                        requested: domain.name().to_string(),
+                    });
+                }
                 let live = domain.open_live(&unique_id("live")).map_err(failed)?;
                 let mut saved = Vec::new();
                 for (name, value) in live.child_env() {
@@ -154,7 +265,7 @@ impl Scope {
                 (live, true, saved)
             }
         };
-        *held = Some(Held {
+        process.held = Some(Held {
             domain: domain.name().to_string(),
             live: live.clone(),
             owned,
@@ -178,15 +289,15 @@ impl Scope {
         if std::mem::replace(&mut self.released, true) {
             return Ok(());
         }
-        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(current) = held.as_mut() else {
+        let mut process = process();
+        let Some(current) = process.held.as_mut() else {
             return Ok(());
         };
         current.conversations = current.conversations.saturating_sub(1);
         if current.conversations > 0 {
             return Ok(());
         }
-        let Some(done) = held.take() else {
+        let Some(done) = process.held.take() else {
             return Ok(());
         };
         for (name, value) in done.saved {
@@ -225,8 +336,6 @@ pub(crate) fn unique_id(prefix: &str) -> String {
         n = NEXT.fetch_add(1, Ordering::Relaxed)
     )
 }
-
-// --- What stays in the domain ----------------------------------------------
 
 /// One failure of one side, as its classification.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -513,8 +622,6 @@ fn exit_token(status: &std::process::ExitStatus) -> String {
     }
 }
 
-// --- The outward shape -----------------------------------------------------
-
 /// The fixed classification a sealed report's `completion_reason` holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Completion {
@@ -678,7 +785,7 @@ pub(crate) fn report(
         settled_reason: full
             .settled_reason
             .as_deref()
-            .map(|reason| crate::engine::settlement_kind(reason).to_string()),
+            .map(|reason| crate::engine::Settlement::of(reason).as_str().to_string()),
         judge_decisions: decisions(&full.judge_decisions),
         required_skills: required_skills(&full.required_skills),
         usage: full.usage.clone(),

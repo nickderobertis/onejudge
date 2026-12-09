@@ -30,7 +30,7 @@ use crate::{Engine, JudgeKind, JudgeValue, NamedVerdict, Observation, Report, St
 
 pub use config::{Config, Eval, EvalKind, JudgeSpec, Overrides, Plan, ProviderKind, ProviderSpec};
 pub use provider::{AnyProvider, SealedSide};
-pub use seal::SealedSides;
+pub use seal::{SealedSides, SideDomain};
 
 /// The default config filename, looked up in the working directory when `run` is
 /// given no explicit config path.
@@ -119,10 +119,10 @@ pub enum CliError {
     /// A sealed conversation holds a side that cannot be sealed: a `kind:
     /// command` worker or a `kind: llmlint` judge, each of which chooses its own
     /// harness and model. Refused before any provider is built.
-    #[error("sealed conversation refuses {kind} side {label}: it cannot be sealed")]
+    #[error("sealed conversation refuses {} side {label}: it cannot be sealed", kind.as_str())]
     SealedSideRefused {
         /// The refused side's `kind`: `command` or `llmlint`.
-        kind: &'static str,
+        kind: ProviderKind,
         /// `worker`, or the judge's label.
         label: String,
     },
@@ -1194,9 +1194,16 @@ fn execute(
         }
         _ => domain.map(Sealing::open).transpose(),
     });
+    let sealing = match sealing {
+        Ok(Some(sealing)) => Ok(sealing),
+        Ok(None) => match crate::sealed::Unsealed::enter() {
+            Ok(_unsealed) => return execute_in(plan, on_observation, None),
+            Err(error) => Err(CliError::from(error)),
+        },
+        Err(error) => Err(error),
+    };
     let mut sealing = match sealing {
-        Ok(Some(sealing)) => sealing,
-        Ok(None) => return execute_in(plan, on_observation, None),
+        Ok(sealing) => sealing,
         Err(error) => {
             if let Some(inbox) = &plan.notes {
                 // No conversation will ever read the plan's note channel.
@@ -1248,6 +1255,11 @@ impl Sealing {
     /// Enter `domain`'s live area — inherited, shared with another conversation
     /// of this process, or opened for this one.
     fn open(domain: Domain) -> Result<Self, CliError> {
+        // Before any turn: a domain whose store cannot be opened could run the
+        // whole conversation and then have nowhere to keep its report.
+        domain
+            .store()
+            .map_err(|error| crate::SealError::domain(domain.name(), &error))?;
         let scope = crate::sealed::Scope::enter(&domain)?;
         let seal = crate::sealed::SideSeal::new(
             "conversation",

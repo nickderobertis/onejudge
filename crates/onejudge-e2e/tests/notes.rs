@@ -1165,6 +1165,8 @@ fn a_bound_criterion_reaches_the_authoritative_re_judge_a_plan_settles_on() {
         provider: cli::ProviderSpec::Command {
             command: vec![doubles::echo_provider().to_string()],
         },
+        // An unsealed conversation: no side of it names a confidentiality domain.
+        domain: None,
         settings: Settings::new(),
         conversation: Conversation::single_turn(
             Skill::new("demo", "/skills/demo", ""),
@@ -1335,6 +1337,8 @@ fn a_note_sent_to_a_plan_whose_provider_never_built_raises_that_no_conversation_
         provider: cli::ProviderSpec::Command {
             command: Vec::new(),
         },
+        // An unsealed conversation: no side of it names a confidentiality domain.
+        domain: None,
         settings: Settings::new(),
         conversation: Conversation::single_turn(
             Skill::new("demo", "/skills/demo", ""),
@@ -1835,6 +1839,8 @@ fn a_plan_with_no_criterion_reports_completed_when_the_final_supervisor_turn_com
         provider: cli::ProviderSpec::Command {
             command: vec![doubles::echo_provider().to_string()],
         },
+        // An unsealed conversation: no side of it names a confidentiality domain.
+        domain: None,
         settings: Settings::new(),
         conversation: Conversation::multi_turn(
             Skill::new("demo", "/skills/demo", ""),

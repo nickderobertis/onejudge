@@ -418,8 +418,6 @@ fn passing(words: &str) -> Vec<(&'static str, String)> {
     )]
 }
 
-// --- One domain per conversation -------------------------------------------
-
 #[test]
 fn sides_resolving_to_different_domains_are_refused_before_any_turn() {
     let sandbox = Sandbox::new("sealed-mixed");
@@ -487,7 +485,7 @@ fn sides_resolving_to_different_domains_are_refused_before_any_turn() {
         match sandbox.plan(&yaml) {
             Err(CliError::SealedSidesDiffer(sides)) => {
                 assert_eq!(format!("sealed sides differ: {sides}"), refusal, "{case}");
-                assert_eq!(sides.0[0].0, "worker", "{case}");
+                assert_eq!(sides.0[0].side, "worker", "{case}");
             }
             other => panic!("{case}: resolved to {other:?}"),
         }
@@ -507,8 +505,6 @@ fn sides_resolving_to_different_domains_are_refused_before_any_turn() {
         );
     }
 }
-
-// --- Sides a sealed conversation cannot hold -------------------------------
 
 /// A stand-in command that leaves a marker the moment it is started, then runs
 /// `exec`.
@@ -664,8 +660,6 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
         );
     }
 }
-
-// --- One rule for every outward string -------------------------------------
 
 /// What a library caller saw of one run: every observation, as the JSON it
 /// serializes to, and how the run ended.
@@ -1327,8 +1321,6 @@ fn a_sealed_conversations_termination_reasons_leave_only_as_fixed_classification
     }
 }
 
-// --- Interrupts ------------------------------------------------------------
-
 /// A hold far longer than any journey waits, so a turn that ended early ended
 /// because something ended it.
 const HOLD_MS: u64 = 30_000;
@@ -1501,8 +1493,6 @@ fn an_interrupt_a_sealed_turn_refuses_leaves_nothing_of_the_refusal() {
     sandbox.assert_shared_places_are_clean();
 }
 
-// --- The live area ---------------------------------------------------------
-
 /// The names `LiveArea::child_env()` hands a child, read off a throwaway area:
 /// the domain's variable and the one the area travels in, which nothing here
 /// spells.
@@ -1549,7 +1539,12 @@ fn recording_panel(sandbox: &Sandbox, domain: &Domain, sealed: bool, mode: &str)
     } else {
         (None, &[])
     };
-    let worker = sandbox.harness_config("worker.toml", named, declared, &[logged.clone()]);
+    let worker = sandbox.harness_config(
+        "worker.toml",
+        named,
+        declared,
+        std::slice::from_ref(&logged),
+    );
     let mut judging = passing("review");
     judging.push(logged);
     let review = sandbox.harness_config("review.toml", named, declared, &judging);
@@ -1662,8 +1657,6 @@ fn a_sealed_conversation_with_no_live_area_opens_one_for_both_sides_and_removes_
     );
     assert!(std::env::var_os("ONEHARNESS_DOMAIN").is_none());
 }
-
-// --- A command judge inside the domain -------------------------------------
 
 #[test]
 fn a_command_judge_of_a_sealed_panel_judges_inside_the_domain() {
@@ -1788,5 +1781,335 @@ fn a_command_judge_of_a_sealed_panel_judges_inside_the_domain() {
         String::from_utf8_lossy(&output.stderr).contains(&scan_says("stderr")),
         "an unsealed failure quotes the script: {}",
         streams(&output)
+    );
+}
+
+#[test]
+fn a_sealed_judge_whose_answer_never_parses_settles_the_run_without_quoting_it() {
+    let sandbox = Sandbox::new("sealed-unparseable");
+    let domain = sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let prose = canary("unparseable answer in no shape");
+    let judge = sandbox.harness_config(
+        "judge.toml",
+        Some(DOMAIN),
+        &[DOMAIN],
+        &[("ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER", format!("raw:{prose}"))],
+    );
+    let (task, _) = worker_task("");
+    let yaml = split_yaml(&task, &worker, &judge, USER);
+
+    let json = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
+    assert_eq!(json.status.code(), Some(1), "{}", streams(&json));
+    // Each re-ask is announced on stderr, as a count and nothing of the answer.
+    let warned = String::from_utf8_lossy(&json.stderr);
+    assert!(
+        warned.contains("did not parse; asking again (re-ask 1 of"),
+        "{warned}"
+    );
+    assert_clean("stdout and stderr", &streams(&json));
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_sealed_shape(&report, "not-completed", Some("unparseable"));
+
+    let full = unseal(&domain, &reference_of(&report));
+    assert_kept(&full, std::slice::from_ref(&prose));
+    let full: serde_json::Value = serde_json::from_str(full.trim()).unwrap();
+    assert!(
+        full["report"]["settled_reason"]
+            .as_str()
+            .unwrap()
+            .contains(&prose),
+        "the full report keeps the answer the run settled on"
+    );
+    sandbox.assert_shared_places_are_clean();
+}
+
+#[test]
+fn a_note_sent_after_a_sealed_conversation_completed_is_refused_without_its_reason() {
+    let sandbox = Sandbox::new("sealed-note-late");
+    sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
+    let (task, _) = worker_task("");
+    let (notes, inbox) = onejudge::Notes::channel();
+    let embedded = embed(
+        sandbox
+            .plan(&split_yaml(&task, &worker, &judge, USER))
+            .unwrap()
+            .with_notes(inbox),
+    );
+    assert!(embedded.result.is_ok());
+    // Undelivered is still an error a sender can act on; why the conversation
+    // completed is the supervisor's prose, and stays where it was written.
+    let refused = notes
+        .send(onejudge::Note::to(
+            onejudge::Addressee::Worker,
+            "one more thing",
+        ))
+        .map_err(onejudge::Undelivered::from);
+    assert_eq!(
+        refused,
+        Err(onejudge::Undelivered::ConversationCompleted {
+            completion_reason: "completed".into()
+        })
+    );
+}
+
+#[test]
+fn a_sealed_plan_is_refused_before_any_turn_when_its_domain_cannot_hold_it() {
+    let sandbox = Sandbox::new("sealed-unusable");
+    sandbox.init_domain(DOMAIN);
+    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
+    let (task, _) = worker_task("");
+    let none_ran = |case: &str| {
+        assert!(
+            sandbox.prompts().is_empty(),
+            "{case}: a harness was started"
+        );
+        assert!(live_areas(&sandbox, DOMAIN).is_empty(), "{case}");
+    };
+
+    // A side that would run its turn in a spawned oneharness, which prints the
+    // outward shape alone: the conversation's judge could read nothing.
+    for (case, field) in [
+        (
+            "a named binary",
+            format!("bin: {:?}", doubles::oneharness_cli()),
+        ),
+        (
+            "the mock responder",
+            "mock_harness: [claude-code]".to_string(),
+        ),
+    ] {
+        let yaml = format!(
+            "task: {task:?}\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
+             {field}\n    worker_config: {:?}\n  judge:\n    kind: oneharness\n    \
+             judge_config: {:?}\n{USER}",
+            worker.display().to_string(),
+            judge.display().to_string(),
+        );
+        let output = sandbox.onejudge(&["run", &sandbox.config(&yaml)], &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{case}: {}",
+            streams(&output)
+        );
+        assert!(
+            streams(&output).contains("a sealed conversation runs oneharness in process"),
+            "{case}: {}",
+            streams(&output)
+        );
+        none_ran(case);
+    }
+
+    // A side whose configuration cannot be read has no domain anyone can name.
+    let missing = sandbox.root.join("no-such-judge.toml");
+    let output = sandbox.onejudge(
+        &[
+            "run",
+            &sandbox.config(&split_yaml(&task, &worker, &missing, USER)),
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+    assert!(
+        streams(&output).contains(
+            "the oneharness configuration of side judge[oneharness] could not be read, so the \
+             conversation cannot be shown to hold one domain"
+        ),
+        "{}",
+        streams(&output)
+    );
+    none_ran("an unreadable side");
+
+    // A plan that names a domain its own sides do not resolve to.
+    let yaml = split_yaml(&task, &worker, &judge, USER);
+    let mut plan = sandbox.plan(&yaml).unwrap();
+    assert_eq!(plan.domain.as_deref(), Some(DOMAIN));
+    // A sealed conversation is never compacted while idle: that runs outside
+    // it, after its live area is gone.
+    assert!(!plan.idle_compaction().is_configured());
+    plan.domain = Some(OTHER.to_string());
+    let Err(failure) = embed(plan).result else {
+        panic!("the plan and its sides disagree")
+    };
+    assert!(
+        failure.error.to_string().contains(&format!(
+            "the plan names domain `{OTHER}`, but its sides resolve to domain `{DOMAIN}`"
+        )),
+        "{}",
+        failure.error
+    );
+    none_ran("a contradicted plan");
+
+    // A plan that names none is still sealed by what its sides resolve to.
+    let mut plan = sandbox.plan(&yaml).unwrap();
+    plan.domain = None;
+    let summary = embed(plan).result.expect("the conversation runs sealed");
+    assert_eq!(summary.report.domain.as_deref(), Some(DOMAIN));
+    assert!(summary.report.transcript.messages.is_empty());
+    std::fs::remove_file(sandbox.prompt_log()).unwrap();
+
+    // A domain whose key is gone: nowhere to keep the full report, so no turn.
+    std::fs::remove_file(sandbox.root.join(format!("{DOMAIN}.key"))).unwrap();
+    let output = sandbox.onejudge(&["run", &sandbox.config(&yaml)], &[]);
+    assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        format!("onejudge: sealed conversation cannot use domain `{DOMAIN}`: key")
+    );
+    none_ran("an unusable key");
+}
+
+#[test]
+fn one_process_holds_one_domains_live_area_and_shares_it_between_its_conversations() {
+    let sandbox = Sandbox::new("sealed-one-process");
+    let domain = sandbox.init_domain(DOMAIN);
+    sandbox.init_domain(OTHER);
+    let (_, area) = live_variables(&domain);
+    let both = [DOMAIN, OTHER];
+    let logged = ("ONEJUDGE_FAKE_HARNESS_LOG_ENV", area.clone());
+    let config = |file: &str, sealed: &str, env: &[(&str, String)]| {
+        sandbox.harness_config(file, Some(sealed), &both, env)
+    };
+    let worker = config("worker.toml", DOMAIN, std::slice::from_ref(&logged));
+    let mut judging = passing("judge");
+    judging.push(logged);
+    let judge = config("judge.toml", DOMAIN, &judging);
+    let elsewhere = config("elsewhere.toml", OTHER, &passing("judge"));
+    let held = sandbox.root.join("first.held");
+
+    // The first conversation holds its worker's turn open, and with it the
+    // live area this process exported for it. Controlled, because only a
+    // controlled turn's stdin stays open for the hold to watch.
+    let first = sandbox
+        .plan(&format!(
+            "task: {:?}\nsession: first\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
+             stream: true\n    control: true\n    worker_config: {:?}\n  judge:\n    kind: oneharness\n    \
+             judge_config: {:?}\n{USER}",
+            format!("[[worker-dwell:{HOLD_MS}:{}]] [[reply:first]]", held.display()),
+            worker.display().to_string(),
+            judge.display().to_string(),
+        ))
+        .unwrap();
+    let running = std::thread::spawn(move || embed(first).result.map(|summary| summary.completed));
+    support::await_path(&held, "the first conversation's turn never opened");
+    let opened = live_areas(&sandbox, DOMAIN);
+    assert_eq!(opened.len(), 1, "{opened:?}");
+
+    // A conversation sealed in another domain cannot run beside it here.
+    let other = sandbox
+        .plan(&split_yaml("[[reply:other]]", &elsewhere, &elsewhere, USER))
+        .unwrap();
+    match embed(other).result {
+        Err(RunFailure {
+            error: CliError::Seal(onejudge::SealError::OtherDomainHeld { held, requested }),
+            ..
+        }) => assert_eq!((held.as_str(), requested.as_str()), (DOMAIN, OTHER)),
+        other => panic!(
+            "two domains ran in one process: {:?}",
+            other.map(|s| s.completed)
+        ),
+    }
+    assert!(live_areas(&sandbox, OTHER).is_empty());
+
+    // Nor can an unsealed one: every turn started here would run in the domain.
+    let open = sandbox.harness_config("open.toml", None, &[], &passing("judge"));
+    let unsealed = sandbox
+        .plan(&split_yaml("[[reply:unsealed]]", &open, &open, USER))
+        .unwrap();
+    assert_eq!(
+        unsealed.domain, None,
+        "the exported area sealed another plan"
+    );
+    match embed(unsealed).result {
+        Err(RunFailure {
+            error: CliError::Seal(onejudge::SealError::BesideSealed { held }),
+            ..
+        }) => assert_eq!(held, DOMAIN),
+        other => panic!(
+            "an unsealed conversation ran in a sealed process: {:?}",
+            other.map(|s| s.completed)
+        ),
+    }
+
+    // One sealed in the same domain shares the area, and leaves it for the
+    // conversation still running in it.
+    let second = sandbox
+        .plan(&split_yaml("[[reply:second]]", &worker, &judge, USER))
+        .unwrap();
+    assert!(
+        embed(second)
+            .result
+            .expect("the second conversation runs")
+            .completed
+    );
+    assert_eq!(
+        live_areas(&sandbox, DOMAIN),
+        opened,
+        "the shared area was closed early"
+    );
+    let here = opened[0].display().to_string();
+    for (side, ran_in) in harness_areas(&sandbox, &area) {
+        assert_eq!(ran_in.as_deref(), Some(here.as_str()), "the {side} side");
+    }
+
+    // The last conversation out removes it and restores the environment.
+    release(&held);
+    assert_eq!(running.join().unwrap().ok(), Some(true));
+    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+    assert!(std::env::var_os(&area).is_none());
+}
+
+#[test]
+fn a_sealed_conversation_does_not_export_its_area_over_a_running_unsealed_one() {
+    let sandbox = Sandbox::new("sealed-beside-unsealed");
+    sandbox.init_domain(DOMAIN);
+    let open = sandbox.harness_config("open.toml", None, &[], &passing("judge"));
+    let sealed = sandbox.harness_config("sealed.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
+    let held = sandbox.root.join("unsealed.held");
+    let unsealed = sandbox
+        .plan(&split_yaml(
+            &format!(
+                "[[worker-dwell:{HOLD_MS}:{}]] [[reply:unsealed]]",
+                held.display()
+            ),
+            &open,
+            &open,
+            USER,
+        ))
+        .unwrap();
+    let running = std::thread::spawn(move || embed(unsealed).result.map(|s| s.completed));
+    support::await_path(&held, "the unsealed conversation's turn never opened");
+
+    let plan = sandbox
+        .plan(&split_yaml("[[reply:sealed]]", &sealed, &sealed, USER))
+        .unwrap();
+    match embed(plan).result {
+        Err(RunFailure {
+            error: CliError::Seal(onejudge::SealError::BesideUnsealed { requested }),
+            ..
+        }) => assert_eq!(requested, DOMAIN),
+        other => panic!(
+            "a live area was exported over a running conversation: {:?}",
+            other.map(|s| s.completed)
+        ),
+    }
+    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+    assert!(std::env::var_os("ONEHARNESS_DOMAIN").is_none());
+
+    // The unsealed conversation ends as it would have, and the process is free.
+    release(&held);
+    assert_eq!(running.join().unwrap().ok(), Some(true));
+    let plan = sandbox
+        .plan(&split_yaml("[[reply:sealed]]", &sealed, &sealed, USER))
+        .unwrap();
+    assert!(
+        embed(plan)
+            .result
+            .expect("the sealed conversation runs")
+            .completed
     );
 }

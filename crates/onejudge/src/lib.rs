@@ -152,7 +152,7 @@ pub use report::{
     Decision, JudgeDecision, JudgedTurn, NamedVerdict, Report, RequiredSkill, SkillTurnDelivery,
     SCHEMA_VERSION,
 };
-pub use sealed::{SealError, SealedRef};
+pub use sealed::{DomainFailure, SealError, SealedRef};
 #[cfg(feature = "sdk-schema")]
 pub mod sdk_schema;
 #[cfg(feature = "skill")]
