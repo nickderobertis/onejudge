@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.28.0...onejudge-v0.29.0) - 2026-12-09
+
+### Fixed
+
+- *(deps)* require the oneharness-core release that carries domain export ([#294](https://github.com/nickderobertis/onejudge/pull/294))
+
 ## [0.28.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.27.0...onejudge-v0.28.0) - 2026-12-09
 
 ### Added
