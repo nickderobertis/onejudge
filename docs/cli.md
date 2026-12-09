@@ -59,7 +59,7 @@ side runs under oneharness's discovered `oneharness.toml` — or, when
 simulated-user side runs under a separately-named config (`provider.judge_config`,
 default `oneharness.judge.toml`, passed as `oneharness run --config <path>`).
 `onejudge init` scaffolds all three by shelling out to `oneharness init` (needs
-oneharness **0.34.0+**): it runs `oneharness init oneharness.toml` and `oneharness
+oneharness **0.35.0+**): it runs `oneharness init oneharness.toml` and `oneharness
 init oneharness.judge.toml`, then writes the loop-only `onejudge.yaml`. Pass
 `--oneharness-bin <path>` if `oneharness` is not on `PATH`, and `--force` to
 overwrite existing files. To change the harness or model, edit those `.toml`
@@ -257,6 +257,11 @@ Which conversation each side is, and every status, is in
   goes to **stderr** as one compact JSON line instead, so stdout stays exactly the
   `event* result EOF` protocol. Under `--format text` the run's closing line
   says it failed and the error goes to stderr.
+
+A plan whose sides resolve to different confidentiality domains, or that is
+sealed and holds a side that cannot be, exits 2 before any turn; a **sealed**
+run prints the outward shape of all of the above — classification and activity
+only — and names where the full report is kept. See [sealed.md](sealed.md).
 
 ## Watching a run from another terminal
 
@@ -478,7 +483,7 @@ as they were, and all three may be set together:
 The CLI can build any of onejudge's backends from `provider.kind`. Every model
 call goes through oneharness:
 
-- **`oneharness`** (default) — shell out to the `oneharness` CLI (0.34.0+) to drive
+- **`oneharness`** (default) — shell out to the `oneharness` CLI (0.35.0+) to drive
   a real harness (Claude Code, Codex, …). The worker side uses `worker_config`
   when set, else the discovered `oneharness.toml`; the judge side uses
   `judge_config` (`--config`). Set

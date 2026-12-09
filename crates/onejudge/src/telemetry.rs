@@ -134,7 +134,7 @@ pub struct CandidateAttempt {
     /// oneharness's normalized failure reason (`auth`, `rate_limit`,
     /// `server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,
     /// `session_not_found`, `untrusted_directory`, `input_too_large`,
-    /// `model_mismatch`, `app_server_lost`, `unsupported_input`), when it
+    /// `model_mismatch`, `app_server_lost`, `unsupported_input`, `billing`), when it
     /// classified one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<String>,

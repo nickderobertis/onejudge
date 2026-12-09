@@ -387,6 +387,9 @@ struct AssessmentPayload {
 pub struct CommandProvider {
     argv: Vec<String>,
     spawner: Spawner,
+    /// Set when the conversation is sealed: the command is then started inside
+    /// the conversation's live area, and what it prints is kept in the domain.
+    seal: Option<crate::sealed::SideSeal>,
 }
 
 impl CommandProvider {
@@ -402,6 +405,7 @@ impl CommandProvider {
         Ok(Self {
             argv,
             spawner: Spawner::default(),
+            seal: None,
         })
     }
 
@@ -411,6 +415,18 @@ impl CommandProvider {
     #[must_use]
     pub fn with_spawn_hook(mut self, hook: SharedSpawnHook) -> Self {
         self.spawner.install(hook);
+        self
+    }
+
+    /// Run this command inside a sealed conversation: every process it is
+    /// started as gets the live area's `LiveArea::child_env()`, exactly as a
+    /// harness side does, so a oneharness call it makes is sealed in the same
+    /// domain; and its stdout and stderr, already captured rather than
+    /// inherited, are kept for the conversation's sealed report.
+    #[cfg(feature = "cli")]
+    #[must_use]
+    pub(crate) fn with_seal(mut self, seal: crate::sealed::SideSeal) -> Self {
+        self.seal = Some(seal);
         self
     }
 
@@ -426,6 +442,9 @@ impl CommandProvider {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(seal) = &self.seal {
+            command.envs(seal.env().iter().map(|(name, value)| (name, value)));
+        }
         let mut child = self.spawner.spawn(
             &mut command,
             &SpawnContext {
@@ -461,6 +480,16 @@ impl CommandProvider {
         let output = child.wait_with_output().map_err(|e| {
             Error::provider(op.to_string(), format!("provider did not complete: {e}"))
         })?;
+
+        if let Some(seal) = &self.seal {
+            seal.child(
+                op,
+                "command",
+                &output.status,
+                &output.stdout,
+                &output.stderr,
+            );
+        }
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

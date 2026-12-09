@@ -50,7 +50,7 @@ use crate::usage::Usage;
 /// the channel oneharness delivered it through on each worker turn.
 ///
 /// [`JudgePanel`]: crate::JudgePanel
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// The skip predicate for a field that is always serialized but must not be
 /// *required* of a document being read. Used by [`Report::control`]; see the
@@ -222,6 +222,21 @@ impl NamedVerdict {
 pub struct Report {
     /// The contract version this report was serialized under.
     pub schema_version: u32,
+    /// The oneharness confidentiality domain the conversation was sealed in.
+    /// Absent for an unsealed conversation, whose report is everything below
+    /// as it always was. Present, this report is the conversation's **outward
+    /// shape**: classification and activity only — an empty `transcript`, empty
+    /// reasons and criteria, `completion_reason` and `settled_reason` as fixed
+    /// classifications, no `assessment`, no path — and the full report is the
+    /// one [`sealed_report`](Self::sealed_report) names. See `docs/sealed.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// The reference (`<domain>:<kind>/<id>`) of the conversation's full
+    /// report in its domain's store, every child's captured stdout and stderr
+    /// included. Present exactly when [`domain`](Self::domain) is; read it with
+    /// the domain's key through oneharness's `DomainStore::get`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_report: Option<crate::sealed::SealedRef>,
     /// The full conversation transcript, with tool events on assistant turns.
     pub transcript: Transcript,
     /// The verdicts scored against the transcript, in the order they were added.
@@ -325,6 +340,8 @@ impl Report {
     ) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
+            domain: None,
+            sealed_report: None,
             transcript,
             verdicts,
             assessment: None,
@@ -438,6 +455,9 @@ mod tests {
         // The run neither completed nor settled, so it claims neither.
         assert!(!json.contains("completion_reason"));
         assert!(!json.contains("settled_reason"));
+        // An unsealed conversation's report names no domain and no sealed copy.
+        assert!(!json.contains("domain"));
+        assert!(!json.contains("sealed_report"));
         assert!(!json.contains("telemetry"));
         // A run that spawned nothing reports no processes, rather than an empty
         // claim about grouping.

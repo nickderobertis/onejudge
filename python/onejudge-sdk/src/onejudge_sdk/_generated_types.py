@@ -283,6 +283,8 @@ class _RunReportRequired(TypedDict):
 
 
 class RunReport(_RunReportRequired, total=False):
+    domain: Optional[str]
+    sealed_report: Optional[str]
     verdicts: Sequence[NamedVerdict]
     assessment: Optional[str]
     completion_reason: Optional[str]
@@ -318,6 +320,8 @@ class FailureReport(_FailureReportRequired, total=False):
     telemetry: Optional[Telemetry]
     processes: Sequence[SpawnedProcess]
     judge_decisions: Sequence[JudgedTurn]
+    domain: Optional[str]
+    sealed_report: Optional[str]
 
 
 class SideCompaction(TypedDict):

@@ -9,8 +9,8 @@ already finished the wrong work.
 oneharness 0.6.14 provides the lever: `oneharness run --control` opens a unix
 socket for the run's lifetime, and a **separate** `oneharness interrupt` process
 aborts the in-flight turn and delivers a replacement message in one operation.
-onejudge's advertised CLI floor is **0.34.0+** — the first release writing
-report schema `0.17`, the one the pinned `oneharness-core` parses, and the
+onejudge's advertised CLI floor is **0.35.0+** — the first release writing
+report schema `0.19`, the one the pinned `oneharness-core` parses, and the
 first accepting `run --require-skill`. It also
 carries `run-started` history openings and accepts repeated `run --config`
 (onejudge layers its defaults under the side's own config). The two crates version
@@ -285,6 +285,14 @@ silently taken twice is a cost nothing else would account for.
 `a_redirected_supervisor_answer_that_does_not_parse_is_asked_once_more` and
 `a_redirected_supervisor_that_never_answers_the_contract_settles_the_run_bounded`
 drive the pair.
+
+## A sealed conversation
+
+A turn sealed in a confidentiality domain binds its socket inside the domain's
+live area, so `Report::control` and `Report::supervisor_control` are `null` and
+each `*_unavailable` holds a classification (`sealed`: a controllable turn was
+open; `unavailable`: one was refused). onejudge still redirects that turn for
+its own notes, dialling the sealed socket. See [sealed.md](sealed.md).
 
 ## Scope
 

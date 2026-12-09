@@ -44,7 +44,7 @@ onejudge init                           # scaffold onejudge.yaml + oneharness co
 onejudge run                            # reads ./onejudge.yaml, drives to completion
 ```
 
-`init` shells out to `oneharness init` (needs oneharness **0.34.0+**) to scaffold
+`init` shells out to `oneharness init` (needs oneharness **0.35.0+**) to scaffold
 `oneharness.toml` (the worker side) and `oneharness.judge.toml` (the judge side),
 then writes a fully-commented loop-only `onejudge.yaml`. The fields that make a run
 yours are `task` (what to do), the system framing — a `skill` (a `SKILL.md`
@@ -122,7 +122,7 @@ to publish tool events on stdout as they occur, ahead of that same report
   model call goes through `oneharness`, and harness/model *selection* lives in
   oneharness's config files, not onejudge.
   - **`OneharnessProvider`** (default) shells out to the `oneharness` CLI
-    (v0.34.0+): the worker side uses the discovered `oneharness.toml`, and the judge
+    (v0.35.0+): the worker side uses the discovered `oneharness.toml`, and the judge
     side uses a separate `--config` file (default `oneharness.judge.toml`). With
     `stream: true` it consumes the worker turn as it happens — NDJSON tool events,
     then a terminal report — instead of only when it ends
@@ -178,6 +178,13 @@ to publish tool events on stdout as they occur, ahead of that same report
   session, config list and seam its turns use. onejudge never triggers it: a host
   calls `Plan::idle_compaction().run(..)` between turns, or runs `onejudge compact`
   between runs. See [docs/idle-compact.md](docs/idle-compact.md).
+- **A sealed conversation** honours oneharness **confidentiality domains**: when
+  every side's oneharness configuration seals it in one domain, both sides run in
+  that domain's live area, the full report — every child's output included — is
+  kept in the domain's store (`Report::sealed_report`), and everything onejudge
+  hands back is classification and activity only. Sides in different domains, a
+  `command` worker and an `llmlint` judge are refused before any turn; a
+  `command` judge runs inside the domain. See [docs/sealed.md](docs/sealed.md).
 
 Two things it improves over the in-skilltest engine:
 

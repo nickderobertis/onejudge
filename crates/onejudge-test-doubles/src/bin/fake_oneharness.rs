@@ -597,6 +597,9 @@ fn base_result(harness_id: &str) -> RunResult {
         overlay_env: std::collections::BTreeMap::new(),
         overlay_timings: None,
         skills: Vec::new(),
+        skills_invoked: None,
+        domain: None,
+        text_chars: None,
     }
 }
 
@@ -748,6 +751,8 @@ fn write_history(path: &str, results: &[RunResult]) {
             work: result.work,
             error: None,
             skills: Vec::new(),
+            domain: None,
+            text_chars: None,
         };
         let line = serde_json::to_string(&HistoryLine::Run(HistoryRunRecord::from_record(&record)))
             .unwrap_or_else(|e| emit_error(&format!("could not serialize a history record: {e}")));
@@ -1209,6 +1214,8 @@ fn tool_event(index: usize, command: &str) -> ActionEvent {
         duration_ms: None,
         status: None,
         timing_source: None,
+        category: None,
+        chars: None,
     }
 }
 

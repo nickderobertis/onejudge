@@ -33,7 +33,7 @@
             ]
           },
           "failure_kind": {
-            "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`), when it\nclassified one.",
+            "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`, `billing`), when it\nclassified one.",
             "type": [
               "string",
               "null"
@@ -723,6 +723,13 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "The machine-readable document a `--format json` run writes when it produced no\n[`Report`]: why it failed, and the telemetry \u2014 including per-invocation harness\nattribution \u2014 recorded before it did.\n\nStamped with the same [`SCHEMA_VERSION`](crate::SCHEMA_VERSION) as a report, so\none number describes both halves of the CLI's JSON surface. Additive: before\nthis existed a failed `--format json` run wrote nothing at all.",
     "properties": {
+      "domain": {
+        "description": "The confidentiality domain the failed conversation was sealed in. Absent\nfor an unsealed one. Present, `error.message` is a classification \u2014 the\nfailing side's label, the error kind and a child's exit \u2014 and the\ntelemetry and decisions are their outward shape.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "error": {
         "$ref": "#/$defs/FailureDetail",
         "description": "Why the run did not complete."
@@ -746,6 +753,14 @@
         "format": "uint32",
         "minimum": 0,
         "type": "integer"
+      },
+      "sealed_report": {
+        "description": "The reference of the full failure in the domain's store, the error's own\nwords and every child's captured stdout and stderr included.",
+        "pattern": "^[a-z0-9-]+:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?![\\s\\S])",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "telemetry": {
         "anyOf": [
@@ -1995,8 +2010,26 @@
   "observation": {
     "$defs": {
       "ActionEvent": {
-        "description": "One normalized action a harness took, harness-agnostic so a single consumer\nassertion works across harnesses. Every field is always serialized (null when\nabsent) so the shape is stable, mirroring the `usage` contract.",
+        "description": "One normalized action a harness took, harness-agnostic so a single consumer\nassertion works across harnesses. Sealed events omit content-bearing fields.",
         "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chars": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "duration_ms": {
             "description": "Monotonic elapsed tool time. `None` means no terminal boundary was seen.",
             "format": "uint128",
@@ -2078,11 +2111,7 @@
         },
         "required": [
           "kind",
-          "name",
-          "input",
-          "output",
           "index",
-          "tool_call_id",
           "started_at",
           "finished_at",
           "duration_ms",
@@ -2308,6 +2337,19 @@
           "failed",
           "timeout",
           "interrupted"
+        ],
+        "type": "string"
+      },
+      "ToolCategory": {
+        "description": "Content-free classification of tool activity.",
+        "enum": [
+          "shell",
+          "read",
+          "edit",
+          "search",
+          "web",
+          "agent",
+          "other"
         ],
         "type": "string"
       },
@@ -2689,7 +2731,7 @@
             ]
           },
           "failure_kind": {
-            "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`), when it\nclassified one.",
+            "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`, `billing`), when it\nclassified one.",
             "type": [
               "string",
               "null"
@@ -3550,6 +3592,13 @@
           "null"
         ]
       },
+      "domain": {
+        "description": "The oneharness confidentiality domain the conversation was sealed in.\nAbsent for an unsealed conversation, whose report is everything below\nas it always was. Present, this report is the conversation's **outward\nshape**: classification and activity only \u2014 an empty `transcript`, empty\nreasons and criteria, `completion_reason` and `settled_reason` as fixed\nclassifications, no `assessment`, no path \u2014 and the full report is the\none [`sealed_report`](Self::sealed_report) names. See `docs/sealed.md`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "judge_decisions": {
         "description": "What each judge of a panel decided on each supervisor turn, one entry per\nturn that consulted the supervisor, in turn order. Omitted when empty \u2014 a\nrun judged by a bare provider rather than a [`JudgePanel`](crate::JudgePanel)\nrecords no per-judge decision, and nothing is synthesized for it.",
         "items": {
@@ -3576,6 +3625,14 @@
         "format": "uint32",
         "minimum": 0,
         "type": "integer"
+      },
+      "sealed_report": {
+        "description": "The reference (`<domain>:<kind>/<id>`) of the conversation's full\nreport in its domain's store, every child's captured stdout and stderr\nincluded. Present exactly when [`domain`](Self::domain) is; read it with\nthe domain's key through oneharness's `DomainStore::get`.",
+        "pattern": "^[a-z0-9-]+:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?![\\s\\S])",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "settled_reason": {
         "description": "Why the run ended *without* a completion decision, when it ended because the\nsupervisor judged the work incomplete and then named no next instruction \u2014\neven asked again.\n\nAbsent on every other run, so its presence is the one signal that separates\n\"the worker could not do it\" from \"the supervisor had nothing to say\". The\ntranscript, verdicts, and usage beside it are the work the run really did:\nthis settles a run, it does not fail one.",

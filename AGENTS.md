@@ -351,8 +351,8 @@ per rung.
 
 [//]: # "llmlint: ignore-block[agents_md_durable_and_terse] The numeric CLI floor is not a free copy here: `cli/mod.rs`'s `the_advertised_oneharness_minimum_tracks_the_report_schema_and_the_prose` requires AGENTS.md to state `MIN_ONEHARNESS` and fails the gate when it does not, so this is the one mention that gate reconciles; the second mention further down was removed instead."
 The `oneharness-core` pin lives in the workspace manifest and nowhere
-else; the **CLI** floor an operator installs is a different number (**0.34.0+**,
-the first release writing the report schema the linked core parses and accepting `run --require-skill`, also carrying
+else; the **CLI** floor an operator installs is a different number (**0.35.0+**,
+the first release writing the report schema the linked core parses and accepting `run --require-skill` and sealing a run in a confidentiality domain, also carrying
 the `run-started` history opening and accepting repeated `run --config`) because the two crates version independently. Never infer
 one from the other — `cli/mod.rs` gates each. See `docs/oneharness-library.md`
 before touching either.
@@ -434,6 +434,21 @@ that re-sent a whole transcript every turn. onejudge degrades from that refusal
 like any other: drop `--control`, keep the conversation. Both halves are driven
 through the real in-process engine, one journey per outcome, each asserting on the
 native token the harness was resumed on.
+
+**A sealed conversation has one outward boundary, and it is `cli::execute`.** A
+plan whose sides resolve to one oneharness confidentiality domain runs both in
+that domain's live area and returns classification and activity only; the full
+report goes to the domain store (`sealed.rs`, `cli/seal.rs`, `docs/sealed.md`).
+Three rules keep it honest. Anything onejudge newly emits — a report field, an
+observation, a warning, a note's answer — is shaped there or in `sealed.rs`, and
+a child's captured output is deposited in the vault, never formatted into an
+error that leaves. A sealed turn runs **in process only**: a spawned `oneharness`
+prints the shape alone, so the judge would read nothing. And the linked core
+takes a live area only from the process environment, so an area onejudge opens
+is exported under one lock and a second domain, or an unsealed conversation, in
+the same process is refused rather than crossed — never read
+`ONEHARNESS_DOMAIN` directly; `sealed::ambient` is what the process was started
+with.
 
 **Every hop that moves in-process gives up something the subprocess boundary was
 supplying.** oneharness's descendant teardown was the first (restored by signalling

@@ -511,6 +511,11 @@ pub struct Engine<'a> {
     /// The skills the last run required of its worker, as located before its
     /// first turn, with every delivery recorded since.
     required: RefCell<Vec<RequiredSkill>>,
+    /// Set when the conversation is sealed in a confidentiality domain: what
+    /// the engine itself hands outward — a note's answer — is then a
+    /// classification, an interrupt is dialled inside the live area, and a
+    /// judge is pointed at the sealed history.
+    seal: Option<crate::sealed::SideSeal>,
     /// Every judge's decision on every supervisor turn so far, drained from the
     /// provider after each supervisor call — kept on the engine like telemetry,
     /// so a run that fails on a judge still reports what each judge said.
@@ -549,11 +554,18 @@ impl AwaitingDecision {
 
     /// Answer every sender: `completion_reason` when the decision completed the
     /// conversation, and otherwise the delivery each note was.
-    fn settle(mut self, completion_reason: Option<&str>) {
+    ///
+    /// In a `sealed` conversation the reason is the supervisor's prose and stays
+    /// in the domain: the sender reads that the conversation completed.
+    fn settle(mut self, sealed: bool, completion_reason: Option<&str>) {
         for (delivered, otherwise) in self.0.drain(..) {
             delivered.answer(match completion_reason {
                 Some(reason) => Accepted::JudgedWith {
-                    completion_reason: reason.to_string(),
+                    completion_reason: if sealed {
+                        crate::sealed::Completion::Completed.as_str().to_string()
+                    } else {
+                        reason.to_string()
+                    },
                 },
                 None => otherwise,
             });
@@ -600,12 +612,61 @@ fn supervisor_redirect(presented: &[DeliveredNote]) -> String {
 const JUDGE_ONLY_PERSONA: &str =
     "A reviewer judging the agent's reply against the original task and the completion criterion.";
 
+/// How each settlement's reason opens. A reason is prose — it can carry the
+/// supervisor's own words — so a sealed conversation reports only which of
+/// these it was ([`settlement_kind`]), read off the same words the reason is
+/// built from.
+const SETTLED_NOOP: &str = "the agent and the supervisor repeated";
+const SETTLED_TURN_CAP: &str = "the conversation reached its turn cap";
+const SETTLED_NO_INSTRUCTION: &str =
+    "the supervisor judged the work incomplete but gave no next instruction";
+const SETTLED_UNPARSEABLE: &str = "the supervisor's answer did not parse as a decision";
+
+/// The kind of a settlement — what a sealed report's `settled_reason` holds in
+/// place of the reason itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settlement {
+    /// The exchanges stopped moving.
+    Noop,
+    /// The turn cap's closing decision, taken with a note in hand, wanted more.
+    TurnLimit,
+    /// The supervisor judged the work incomplete and named no next instruction.
+    NoInstruction,
+    /// The supervisor's answer never parsed as a decision.
+    Unparseable,
+}
+
+impl Settlement {
+    /// The settlement `reason` records. Every reason the engine writes opens
+    /// with one of the four openings above; one that does not was written by
+    /// something else, and reads as the settlement that names nobody's words.
+    pub(crate) fn of(reason: &str) -> Self {
+        [
+            (SETTLED_TURN_CAP, Settlement::TurnLimit),
+            (SETTLED_NO_INSTRUCTION, Settlement::NoInstruction),
+            (SETTLED_UNPARSEABLE, Settlement::Unparseable),
+        ]
+        .into_iter()
+        .find_map(|(opening, kind)| reason.starts_with(opening).then_some(kind))
+        .unwrap_or(Settlement::Noop)
+    }
+
+    /// The token on the wire.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Settlement::Noop => "noop",
+            Settlement::TurnLimit => "turn-limit",
+            Settlement::NoInstruction => "no-instruction",
+            Settlement::Unparseable => "unparseable",
+        }
+    }
+}
+
 /// Why a run settled on a supervisor that judged the work incomplete and named no
 /// next instruction, with its own reason when it gave one.
 fn no_instruction(reason: &str) -> String {
-    let mut why = "the supervisor judged the work incomplete but gave no next instruction, even \
-                   asked again; settled on the work already done"
-        .to_string();
+    let mut why =
+        format!("{SETTLED_NO_INSTRUCTION}, even asked again; settled on the work already done");
     if !reason.trim().is_empty() {
         why.push_str(&format!(" (supervisor's reason: {})", reason.trim()));
     }
@@ -616,7 +677,7 @@ fn no_instruction(reason: &str) -> String {
 /// carrying that answer for whoever reads the run.
 fn unparseable(problem: &str, answer: &str) -> String {
     let mut why = format!(
-        "the supervisor's answer did not parse as a decision ({problem}), even asked again; \
+        "{SETTLED_UNPARSEABLE} ({problem}), even asked again; \
          settled on the work already done"
     );
     if !answer.trim().is_empty() {
@@ -709,7 +770,25 @@ impl<'a> Engine<'a> {
             worktree: RefCell::new(None),
             artifacts: RefCell::new(Vec::new()),
             required: RefCell::new(Vec::new()),
+            seal: None,
             judge_decisions: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Drive the conversation as one sealed in `seal`'s domain.
+    #[cfg(feature = "cli")]
+    #[must_use]
+    pub(crate) fn sealed_in(mut self, seal: crate::sealed::SideSeal) -> Self {
+        self.seal = Some(seal);
+        self
+    }
+
+    /// A supervisor's completion reason as a note's sender reads it: the reason,
+    /// or — sealed — that the conversation completed, which is all that leaves.
+    fn outward_completion(&self, reason: &str) -> String {
+        match &self.seal {
+            Some(_) => crate::sealed::Completion::Completed.as_str().to_string(),
+            None => reason.to_string(),
         }
     }
 
@@ -870,7 +949,7 @@ impl<'a> Engine<'a> {
     {
         let inbox = self.notes.as_ref()?;
         let address = self.provider.turn_control(party, session, cwd)?;
-        Watch::new(inbox, party, &address, framing)
+        Watch::new(inbox, party, &address, framing, self.seal.as_ref())
     }
 
     /// Run `call` as one live turn under `watch`, and hand back its result with
@@ -1025,14 +1104,31 @@ impl<'a> Engine<'a> {
             let refusal = match &result {
                 Ok(outcome) => match &outcome.completion_reason {
                     Some(reason) => Undelivered::ConversationCompleted {
-                        completion_reason: reason.clone(),
+                        completion_reason: self.outward_completion(reason),
                     },
                     None => Undelivered::MemberSettled {
-                        outcome: ended_because(outcome),
+                        outcome: match (&self.seal, &outcome.settled_reason) {
+                            // A settlement's reason can carry the supervisor's
+                            // words; a sealed conversation says how it ended in
+                            // the fixed classifications its report uses.
+                            (Some(_), Some(settled)) => {
+                                Settlement::of(settled).as_str().to_string()
+                            }
+                            (Some(_), None) if outcome.stopped_early => {
+                                crate::sealed::Completion::Interrupted.as_str().to_string()
+                            }
+                            (Some(_), None) => {
+                                crate::sealed::Completion::NotCompleted.as_str().to_string()
+                            }
+                            (None, _) => ended_because(outcome),
+                        },
                     },
                 },
                 Err(error) => Undelivered::MemberSettled {
-                    outcome: format!("the conversation failed: {error}"),
+                    outcome: match &self.seal {
+                        Some(_) => crate::sealed::Completion::Failed.as_str().to_string(),
+                        None => format!("the conversation failed: {error}"),
+                    },
                 },
             };
             inbox.close(Closed::from(&refusal));
@@ -1363,7 +1459,7 @@ impl<'a> Engine<'a> {
                 // because that call is one of the two this loop keeps paying for.
                 if should_settle {
                     settled_reason = Some(format!(
-                        "the agent and the supervisor repeated {NOOP_SETTLE_LIMIT} no-op exchanges \
+                        "{SETTLED_NOOP} {NOOP_SETTLE_LIMIT} no-op exchanges \
                          (no tool activity, and the same agent reply each time); settled on the work \
                          already done"
                     ));
@@ -1507,10 +1603,14 @@ impl<'a> Engine<'a> {
             // here rather than at the bottom of the loop because an observation that
             // breaks returns before that, and a delivered note whose sender is never
             // answered is the silence this seam exists to refuse.
-            awaiting.settle(match &decision.outcome {
-                SupervisorOutcome::Completed { reason } => Some(reason.as_str()),
-                _ => None,
-            });
+            let sealed = self.seal.is_some();
+            awaiting.settle(
+                sealed,
+                match &decision.outcome {
+                    SupervisorOutcome::Completed { reason } => Some(reason.as_str()),
+                    _ => None,
+                },
+            );
             let finished_at = observed_at();
             // The supervisor's own words are the next instruction, when it gave one.
             // A completion or a settled decision appends nothing to the transcript,
@@ -1553,7 +1653,7 @@ impl<'a> Engine<'a> {
                 // transcript as an instruction no turn will ever answer.
                 SupervisorOutcome::Continue { message, .. } if closing => {
                     settled_reason = Some(format!(
-                        "the conversation reached its turn cap ({max_turns}) and the final \
+                        "{SETTLED_TURN_CAP} ({max_turns}) and the final \
                          supervisor turn, taken with a delivered note in hand, judged the work \
                          incomplete: {}",
                         message.trim()
@@ -2048,13 +2148,41 @@ impl<'a> Engine<'a> {
         self.provider.set_history_scope(Some(&self.history_scope()));
     }
 
+    /// The worker's history as a judge is pointed at it: the history files the
+    /// producer returned — or, sealed, the command that reads each of the
+    /// worker's turns back out of the domain (`oneharness history show
+    /// --domain`), because a sealed turn's history is in the domain store and
+    /// no shared file holds it.
     fn history_files(&self) -> Vec<String> {
-        self.provider
+        let worker = self
+            .provider
             .invocation_telemetry()
             .into_iter()
-            .filter(|invocation| invocation.role == Some(crate::TelemetryRole::Agent))
-            .filter_map(|invocation| invocation.history_file)
-            .collect()
+            .filter(|invocation| invocation.role == Some(crate::TelemetryRole::Agent));
+        let Some(seal) = &self.seal else {
+            return worker
+                .filter_map(|invocation| invocation.history_file)
+                .collect();
+        };
+        let mut sealed: Vec<String> = Vec::new();
+        for id in worker.filter_map(|invocation| {
+            invocation
+                .candidates
+                .into_iter()
+                .find(|candidate| candidate.ran)
+                .and_then(|candidate| candidate.history_id)
+                .or(invocation.history_id)
+        }) {
+            let read = format!(
+                "sealed in domain `{domain}`; read it with `oneharness history show --domain \
+                 {domain} {id}`",
+                domain = seal.domain()
+            );
+            if !sealed.contains(&read) {
+                sealed.push(read);
+            }
+        }
+        sealed
     }
 }
 
@@ -2308,6 +2436,40 @@ mod tests {
     use crate::provider::{JudgeValue, SkillRef, SupervisorTurn, UserTurn};
     use crate::{InvocationTelemetry, TelemetryRole};
     use std::cell::RefCell;
+
+    #[test]
+    fn every_settlement_reason_the_engine_writes_names_its_own_kind() {
+        // The kind is read off the reason's opening, so each reason is built
+        // here the way the loop builds it.
+        assert_eq!(
+            Settlement::of(&no_instruction("not yet")),
+            Settlement::NoInstruction
+        );
+        assert_eq!(
+            Settlement::of(&unparseable("no JSON object", "hm")),
+            Settlement::Unparseable
+        );
+        assert_eq!(
+            Settlement::of(&format!("{SETTLED_TURN_CAP} (3) and the final …")),
+            Settlement::TurnLimit
+        );
+        assert_eq!(
+            Settlement::of(&format!("{SETTLED_NOOP} 3 no-op exchanges")),
+            Settlement::Noop
+        );
+        let tokens: Vec<&str> = [
+            Settlement::Noop,
+            Settlement::TurnLimit,
+            Settlement::NoInstruction,
+            Settlement::Unparseable,
+        ]
+        .map(Settlement::as_str)
+        .into();
+        assert_eq!(
+            tokens,
+            ["noop", "turn-limit", "no-instruction", "unparseable"]
+        );
+    }
 
     #[test]
     fn a_turn_redirected_twice_is_kept_as_the_three_turns_it_was() {

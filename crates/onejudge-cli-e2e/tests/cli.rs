@@ -5852,6 +5852,8 @@ fn text_output_draws_the_workers_events_and_each_judges_through_oneharnesss_rend
                     duration_ms: None,
                     status: None,
                     timing_source: None,
+                    category: None,
+                    chars: None,
                 };
                 // A `tool_result` draws nothing: its call was already drawn.
                 let line = oneharness_core::domain::render::render_event(&event)?;

@@ -9,7 +9,8 @@ and re-export, so onejudge — not its consumers — owns the shape of a judged 
 
 ```jsonc
 {
-  "schema_version": 15,                 // bump on any wire change
+  "schema_version": 16,                 // bump on any wire change
+  // "domain" and "sealed_report": present only for a sealed conversation (see below)
   "transcript": {
     "messages": [
       { "role": "user", "content": "commit the fix" },
@@ -110,7 +111,7 @@ which account) without parsing a message. `status`, `failure_kind`, and each `fe
 own wire tokens — `failure_kind` is one of `auth`, `rate_limit`,
 `server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,
 `session_not_found`, `untrusted_directory`, `input_too_large`, `model_mismatch`,
-`app_server_lost`, `unsupported_input`, passed through verbatim from its closed taxonomy — and `history_id` resolves through
+`app_server_lost`, `unsupported_input`, `billing`, passed through verbatim from its closed taxonomy — and `history_id` resolves through
 `oneharness history show <id>` (from oneharness 0.21.1 through the dated index
 segment the id names, at any age; a record written before that index existed
 needs `--all-time`). A candidate's `model` is the model *requested*; the
@@ -290,6 +291,18 @@ which runs no worker turn, records each skill with no deliveries. The key is
 omitted when the conversation required none, so every such report is unchanged
 beyond its `schema_version`.
 
+## `domain` and `sealed_report` — a sealed conversation
+
+**v16** added `domain` and `sealed_report`, both omitted for an unsealed
+conversation — whose report is unchanged beyond its `schema_version`. `domain` is
+the oneharness confidentiality domain every side of the conversation resolved
+to, and `sealed_report` the reference (`<domain>:onejudge/<id>`) of the full
+report in that domain's store. With `domain` present, every other member is the
+conversation's **outward shape** — an empty `transcript`, `completion_reason`
+and `settled_reason` as fixed classifications, empty reasons and criteria, no
+`assessment` and no path. [sealed.md](sealed.md) states each member's shape and
+the classifications; a `FailureReport` carries the same two members.
+
 ## `processes` — what the run spawned, and who owns its group
 
 `group` is present **only** when an in-process embedder's
@@ -301,8 +314,8 @@ its records carry pids and no group.
 ## Versioning and the drift gate
 
 The wire form is pinned by a canonical serialized example
-(`crates/onejudge/tests/golden/report.example-v15.json`) and its generated JSON
-Schema (`crates/onejudge/tests/golden/report.schema-v15.json`), both checked by
+(`crates/onejudge/tests/golden/report.example-v16.json`) and its generated JSON
+Schema (`crates/onejudge/tests/golden/report.schema-v16.json`), both checked by
 `tests/contract.rs`. Any change to the serialized shape — a renamed field, a new
 key, a changed default — fails that test, so it can only land as a **deliberate**
 edit that also bumps `SCHEMA_VERSION` and updates both goldens. Downstream SDKs
@@ -384,7 +397,7 @@ attribution for. So `onejudge run --format json` writes a versioned
 
 ```jsonc
 {
-  "schema_version": 15,
+  "schema_version": 16,
   "error": { "message": "run failed: provider error (supervise[command]): …", "kind": "protocol" },
   "telemetry": { /* as above, including `attribution` */ },
   "processes": [ /* what the failed run had already spawned, as below */ ],

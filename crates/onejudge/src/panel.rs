@@ -217,6 +217,24 @@ impl<J> JudgePanel<J> {
         }
     }
 
+    /// [`map_judges`](Self::map_judges), handing `f` each judge's label too —
+    /// how a sealed conversation seals each judge under its own name.
+    #[cfg(feature = "cli")]
+    #[must_use]
+    pub(crate) fn map_labelled(self, mut f: impl FnMut(&str, J) -> J) -> Self {
+        Self {
+            judges: self
+                .judges
+                .into_iter()
+                .map(|judge| {
+                    let label = judge.label.clone();
+                    judge.map_provider(|provider| f(&label, provider))
+                })
+                .collect(),
+            decisions: self.decisions,
+        }
+    }
+
     /// Whether this panel attributes: more than one judge.
     fn multi(&self) -> bool {
         self.judges.len() > 1

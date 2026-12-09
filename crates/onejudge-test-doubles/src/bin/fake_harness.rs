@@ -43,14 +43,19 @@
 //! carries the evidence contract) from the environment — so each judge of a panel
 //! answers differently by its own oneharness config's variant `env`, where a prompt
 //! marker would reach every judge alike: `pass` completes a supervisor decision and
-//! passes a boolean verdict; `fail:FINDING` answers `completion:false` with
-//! `FINDING` as its message and fails a boolean verdict with it as the reason; and
+//! passes a boolean verdict; `pass:WORDS` does the same in words of its own, a
+//! distinct suffix per shape (`-completion`, `-verdict`, `-score`,
+//! `-assessment`); `fail:FINDING` answers `completion:false` with
+//! `FINDING` as its message and fails a boolean verdict with it as the reason;
+//! `raw:TEXT` answers every judge-side turn with `TEXT` as it stands; and
 //! `silent` writes nothing and waits to be reaped — a judge that never answers,
 //! which the judge's oneharness `timeout` turns into a failed turn. Worker turns
 //! ignore it. `ONEJUDGE_FAKE_HARNESS_PROMPT_LOG` names a file every invocation
 //! appends `{"side":"worker"|"judge","prompt":…,"cwd":…}` to, so a journey asserts
 //! what a party was handed and the directory it ran in — and that a party was
-//! never invoked at all.
+//! never invoked at all. Each line also carries `"env"`: the variables
+//! `ONEJUDGE_FAKE_HARNESS_LOG_ENV` names (comma-separated) as this harness was
+//! started with them, so a journey asserts the environment oneharness gave it.
 //!
 //! `ONEJUDGE_FAKE_HARNESS_FILE_CONVERSATIONS=1` files each claude-code turn where
 //! Claude Code files its conversations, under a token of its own, so `oneharness
@@ -144,6 +149,29 @@
 //! * `[[report-env:NAME,NAME,…]]` — reply `NAME=<value>` for each variable, in
 //!   order and space-separated, `unset` for one this process was not given: what
 //!   the oneharness config it ran under put in a variant's environment.
+//! * `[[tool-output:TEXT]]` (worker turns, streamed) — answer every
+//!   `[[event:…]]` tool call with a `tool_result` carrying `TEXT`, so a journey
+//!   has a tool's output to look for as well as its arguments.
+//! * `[[raw-stdout:TEXT]]` / `[[raw-stderr:TEXT]]` (worker turns) — write `TEXT`
+//!   as one raw line on that stream before the turn's result: what a harness
+//!   prints that is no part of its answer. `ONEJUDGE_FAKE_HARNESS_RAW_STDOUT` /
+//!   `ONEJUDGE_FAKE_HARNESS_RAW_STDERR` do the same for every turn of a process
+//!   given them, which is how a judge side's child is scripted.
+//! * `[[die:CODE:WORDS]]` (worker turns) — print `WORDS` on stderr and exit
+//!   `CODE` without a result: a harness that failed in its own words.
+//!
+//! **A sealed turn's billing handshake is answered.** Under a confidentiality
+//! domain that declares its billing, oneharness sends Claude Code's `initialize`
+//! control request before the prompt and starts the turn only on an account
+//! that satisfies the domain. This double answers it as an API-key account, or
+//! — under `ONEJUDGE_FAKE_HARNESS_ACCOUNT=subscription` — as a subscription
+//! login, which an `api-key` domain refuses before the prompt leaves.
+//! `ONEJUDGE_FAKE_HARNESS_START_LOG` names a file each turn-taking invocation
+//! appends `{"event":"started","identity":…}` to the moment it starts, and
+//! `{"event":"billing-handshake","identity":…,"account":…}` when it answers the
+//! handshake, `identity` being `ONEJUDGE_FAKE_HARNESS_IDENTITY` as the variant
+//! that started it set it — so a journey counts the candidates of a chain that
+//! were ever started, whether or not a prompt reached them.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -209,6 +237,7 @@ fn main() {
     if conversation::is_compaction(&args) {
         std::process::exit(conversation::compact(&args, emit));
     }
+    log_start(&serde_json::json!({"event": "started"}));
     let (prompt, stdin) = steering(&args);
     if let Some(path) = marker(&prompt, "record-harness") {
         record_invocation(&path, &args, &stdin, system_file(&args).as_deref());
@@ -224,9 +253,23 @@ fn main() {
         let cwd = std::env::current_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_default();
+        // The variables `ONEJUDGE_FAKE_HARNESS_LOG_ENV` names (comma-separated),
+        // as this harness was started with them: `null` for one it was not given.
+        let env: serde_json::Map<String, serde_json::Value> =
+            std::env::var("ONEJUDGE_FAKE_HARNESS_LOG_ENV")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|name| !name.is_empty())
+                .map(|name| {
+                    (
+                        name.to_string(),
+                        serde_json::json!(std::env::var(name).ok()),
+                    )
+                })
+                .collect();
         log_event(
             &path,
-            &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd}),
+            &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd, "env": env}),
         );
     }
     let scripted = if evaluator {
@@ -359,7 +402,35 @@ fn main() {
             emit(&format!(
                 r#"{{"type":"assistant","message":{{"content":[{block}]}}}}"#
             ));
+            if let (Activity::Event, Some(output)) = (kind, marker(&prompt, "tool-output")) {
+                emit(&format!(
+                    r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t{}","content":{}}}]}}}}"#,
+                    calls - 1,
+                    json_string(&output)
+                ));
+            }
         }
+    }
+
+    // What a harness prints that is no part of its answer, and a harness that
+    // fails in its own words.
+    let scripted_raw = |name: &str, variable: &str| {
+        let mut lines: Vec<String> = std::env::var(variable).ok().into_iter().collect();
+        if !evaluator {
+            lines.extend(marker(&prompt, name));
+        }
+        lines
+    };
+    for line in scripted_raw("raw-stdout", "ONEJUDGE_FAKE_HARNESS_RAW_STDOUT") {
+        emit(&line);
+    }
+    for line in scripted_raw("raw-stderr", "ONEJUDGE_FAKE_HARNESS_RAW_STDERR") {
+        raw_stderr(&line);
+    }
+    if let Some(spec) = marker(&prompt, "die").filter(|_| !evaluator) {
+        let (code, words) = spec.split_once(':').unwrap_or((spec.as_str(), ""));
+        raw_stderr(words);
+        std::process::exit(code.parse().unwrap_or(1));
     }
 
     if descendant.is_some() {
@@ -626,16 +697,35 @@ fn scripted_judge_answer(prompt: &str) -> Option<String> {
         std::thread::sleep(SILENT_LIMIT);
         fail("the judge never answered, and nothing reaped it");
     }
+    // `raw:TEXT` answers every judge-side turn with `TEXT` as it stands — an
+    // answer in no documented shape, when `TEXT` is prose.
+    if let Some(text) = answer.strip_prefix("raw:") {
+        return Some(text.to_string());
+    }
+    let supervisor = prompt.contains("completion supervisor");
+    // `pass:WORDS` passes in the judge's own words, each shape's distinct: a
+    // journey then knows which of a judge's four answers a string came from.
+    if let Some(words) = answer.strip_prefix("pass:") {
+        return Some(if supervisor {
+            serde_json::json!({"completion": true, "reason": format!("{words}-completion")})
+                .to_string()
+        } else if prompt.contains("Assessment request:") {
+            format!("{words}-assessment")
+        } else if prompt.contains("Score how well") {
+            serde_json::json!({"value": 10, "reason": format!("{words}-score")}).to_string()
+        } else {
+            serde_json::json!({"value": true, "reason": format!("{words}-verdict")}).to_string()
+        });
+    }
     let finding = match answer.as_str() {
         "pass" => None,
         _ => match answer.strip_prefix("fail:") {
             Some(finding) => Some(finding.to_string()),
             None => fail(&format!(
-                "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER is `{answer}`, not `pass`, `fail:FINDING` or `silent`"
+                "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER is `{answer}`, not `pass`, `pass:WORDS`, `fail:FINDING`, `raw:TEXT` or `silent`"
             )),
         },
     };
-    let supervisor = prompt.contains("completion supervisor");
     Some(match (supervisor, finding) {
         (true, None) => r#"{"completion":true,"reason":"the material meets the bar"}"#.into(),
         (true, Some(finding)) => serde_json::json!({
@@ -879,7 +969,7 @@ fn steering(args: &[String]) -> (String, String) {
     if let Some(format) = args.windows(2).find(|w| w[0] == "--input-format") {
         let read = match format[1].as_str() {
             "text" => std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut buffer),
-            "stream-json" => std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut buffer),
+            "stream-json" => read_prompt_frame(&mut buffer),
             other => fail(&format!(
                 "`--input-format {other}` is not one oneharness sends"
             )),
@@ -900,6 +990,64 @@ fn steering(args: &[String]) -> (String, String) {
         text.push_str(&buffer);
     }
     (text, buffer)
+}
+
+/// Read a stream-json turn's prompt frame into `buffer`, answering the billing
+/// handshake a sealed turn opens with first; see the module docs.
+fn read_prompt_frame(buffer: &mut String) -> std::io::Result<usize> {
+    let read = std::io::BufRead::read_line(&mut std::io::stdin().lock(), buffer)?;
+    let request = serde_json::from_str::<serde_json::Value>(buffer).unwrap_or_default();
+    if request["type"] != "control_request" || request["request"]["subtype"] != "initialize" {
+        return Ok(read);
+    }
+    let (answered, account) = match std::env::var("ONEJUDGE_FAKE_HARNESS_ACCOUNT").as_deref() {
+        Ok("subscription") => (
+            "subscription",
+            serde_json::json!({
+                "apiKeySource": "none", "apiProvider": "firstParty", "tokenSource": "claude.ai",
+            }),
+        ),
+        _ => (
+            "api-key",
+            serde_json::json!({
+                "apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty", "tokenSource": "none",
+            }),
+        ),
+    };
+    log_start(&serde_json::json!({"event": "billing-handshake", "account": answered}));
+    emit(
+        &serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "request_id": request["request_id"],
+                "subtype": "success",
+                "response": {"account": account},
+            },
+        })
+        .to_string(),
+    );
+    buffer.clear();
+    std::io::BufRead::read_line(&mut std::io::stdin().lock(), buffer)
+}
+
+/// Append `event` to the file `ONEJUDGE_FAKE_HARNESS_START_LOG` names, tagged
+/// with the identity the variant that started this harness gave it.
+fn log_start(event: &serde_json::Value) {
+    let Some(path) = std::env::var("ONEJUDGE_FAKE_HARNESS_START_LOG")
+        .ok()
+        .filter(|path| !path.is_empty())
+    else {
+        return;
+    };
+    let mut event = event.clone();
+    event["identity"] = serde_json::json!(std::env::var("ONEJUDGE_FAKE_HARNESS_IDENTITY").ok());
+    log_event(&path, &event);
+}
+
+/// Write `text` as one raw line on stderr, flushed.
+fn raw_stderr(text: &str) {
+    let mut err = std::io::stderr();
+    let _ = writeln!(err, "{text}").and_then(|()| err.flush());
 }
 
 /// Whether oneharness piped an opencode or codex turn's prompt to stdin as one

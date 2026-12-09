@@ -231,6 +231,13 @@ Because the rules are a port, they exist in two places. Keeping them reconciled 
 a gate on the **upstream** side, where both rule sets are visible; this crate pins
 its own half with `tests/notes.rs`.
 
+## A sealed conversation's answers
+
+In a conversation sealed in a confidentiality domain a supervisor's reason is
+content of the domain, so what a sender reads back is a classification:
+`JudgedWith` and `ConversationCompleted` carry `completed`, and `MemberSettled`
+how the conversation ended ([sealed.md](sealed.md#one-rule-for-every-outward-string)).
+
 ## Also true, and load-bearing
 
 The judge is shown the worker's **full task, including any amendment in force**.
