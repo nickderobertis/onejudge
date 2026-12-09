@@ -10,6 +10,7 @@ and re-export, so onejudge — not its consumers — owns the shape of a judged 
 ```jsonc
 {
   "schema_version": 16,                 // bump on any wire change
+  // "domain" and "sealed_report": present only for a sealed conversation (see below)
   "transcript": {
     "messages": [
       { "role": "user", "content": "commit the fix" },
@@ -289,6 +290,18 @@ candidate that ran, passed through as its own token (`system`, `prompt`, or
 which runs no worker turn, records each skill with no deliveries. The key is
 omitted when the conversation required none, so every such report is unchanged
 beyond its `schema_version`.
+
+## `domain` and `sealed_report` — a sealed conversation
+
+**v16** added `domain` and `sealed_report`, both omitted for an unsealed
+conversation — whose report is unchanged beyond its `schema_version`. `domain` is
+the oneharness confidentiality domain every side of the conversation resolved
+to, and `sealed_report` the reference (`<domain>:onejudge/<id>`) of the full
+report in that domain's store. With `domain` present, every other member is the
+conversation's **outward shape** — an empty `transcript`, `completion_reason`
+and `settled_reason` as fixed classifications, empty reasons and criteria, no
+`assessment` and no path. [sealed.md](sealed.md) states each member's shape and
+the classifications; a `FailureReport` carries the same two members.
 
 ## `processes` — what the run spawned, and who owns its group
 

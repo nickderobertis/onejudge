@@ -140,6 +140,9 @@ provider satisfies the same interface by replaying its finished turn's events, s
 `--stream` always produces well-formed output; only *when* the events arrive
 differs.
 
+A **sealed** run's `event` and `judge_tool` lines carry `kind` and `index` and
+nothing else, and its `result` line the sealed report ([sealed.md](sealed.md)).
+
 ## Consuming it
 
 **Rust** — `Engine::run_streaming` (or `cli::run_plan_streaming`) takes a sink that

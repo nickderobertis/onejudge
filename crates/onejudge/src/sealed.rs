@@ -915,6 +915,59 @@ mod tests {
     }
 
     #[test]
+    fn the_sealed_doc_states_every_token_and_message_this_build_writes() {
+        // `docs/sealed.md` restates the fixed classifications and the refusals a
+        // caller branches on; this is what keeps that restatement from drifting.
+        let doc = include_str!("../../../docs/sealed.md");
+        let mut written: Vec<String> = [
+            Completion::Completed,
+            Completion::NotCompleted,
+            Completion::TurnLimit,
+            Completion::Failed,
+            Completion::Interrupted,
+        ]
+        .iter()
+        .map(|completion| format!("`{}`", completion.as_str()))
+        .collect();
+        written.extend(
+            [
+                crate::engine::Settlement::Noop,
+                crate::engine::Settlement::TurnLimit,
+                crate::engine::Settlement::NoInstruction,
+                crate::engine::Settlement::Unparseable,
+            ]
+            .iter()
+            .map(|settlement| format!("`{}`", settlement.as_str())),
+        );
+        written.push(
+            Failure {
+                side: "judge[scan]".into(),
+                op: "supervisor".into(),
+                kind: Some(ProviderErrorKind::Protocol),
+                status: Some("exit:3".into()),
+            }
+            .classification(),
+        );
+        for name in [
+            "OtherDomainHeld",
+            "BesideSealed",
+            "BesideUnsealed",
+            "SealError::Domain",
+        ] {
+            written.push(format!("`{name}`"));
+        }
+        for token in ["`sealed`", "`unavailable`", "`domain`", "`sealed_report`"] {
+            written.push(token.to_string());
+        }
+        for needle in written {
+            assert!(
+                doc.contains(&needle),
+                "docs/sealed.md does not state {needle}"
+            );
+        }
+    }
+
+    #[test]
     fn ids_are_distinct_and_one_safe_component() {
         let (a, b) = (unique_id("live"), unique_id("live"));
         assert_ne!(a, b);

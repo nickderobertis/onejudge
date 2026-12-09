@@ -435,6 +435,21 @@ like any other: drop `--control`, keep the conversation. Both halves are driven
 through the real in-process engine, one journey per outcome, each asserting on the
 native token the harness was resumed on.
 
+**A sealed conversation has one outward boundary, and it is `cli::execute`.** A
+plan whose sides resolve to one oneharness confidentiality domain runs both in
+that domain's live area and returns classification and activity only; the full
+report goes to the domain store (`sealed.rs`, `cli/seal.rs`, `docs/sealed.md`).
+Three rules keep it honest. Anything onejudge newly emits — a report field, an
+observation, a warning, a note's answer — is shaped there or in `sealed.rs`, and
+a child's captured output is deposited in the vault, never formatted into an
+error that leaves. A sealed turn runs **in process only**: a spawned `oneharness`
+prints the shape alone, so the judge would read nothing. And the linked core
+takes a live area only from the process environment, so an area onejudge opens
+is exported under one lock and a second domain, or an unsealed conversation, in
+the same process is refused rather than crossed — never read
+`ONEHARNESS_DOMAIN` directly; `sealed::ambient` is what the process was started
+with.
+
 **Every hop that moves in-process gives up something the subprocess boundary was
 supplying.** oneharness's descendant teardown was the first (restored by signalling
 it, above); OS **process grouping** is the second. An in-process embedder can no

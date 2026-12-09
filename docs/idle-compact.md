@@ -101,6 +101,9 @@ side reports `cancelled`; every side not yet started reports `cancelled` with a
 reason saying so. `run` never returns an error and never panics on a harness's
 behaviour.
 
+A **sealed** plan's handle is not configured and invokes nothing
+([sealed.md](sealed.md#what-a-sealed-conversation-does-not-do)).
+
 ## The outcome
 
 `run` returns one `SideCompaction` per configured side, in order: the agent side,

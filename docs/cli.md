@@ -258,6 +258,11 @@ Which conversation each side is, and every status, is in
   `event* result EOF` protocol. Under `--format text` the run's closing line
   says it failed and the error goes to stderr.
 
+A plan whose sides resolve to different confidentiality domains, or that is
+sealed and holds a side that cannot be, exits 2 before any turn; a **sealed**
+run prints the outward shape of all of the above — classification and activity
+only — and names where the full report is kept. See [sealed.md](sealed.md).
+
 ## Watching a run from another terminal
 
 Every run — whatever it prints — publishes each observation it emits, then its

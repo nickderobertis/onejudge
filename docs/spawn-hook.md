@@ -118,6 +118,9 @@ hook; a shell embedder groups the `onejudge` process instead).
   so running it anyway would be the very defect this exists to prevent.
 - **onejudge never reports a group that does not exist.** The `group` field on a
   `processes` record is populated only from what a hook returned.
+- **A sealed conversation's harness turns are not offered.** They run in
+  process, where no `oneharness` is spawned to offer; its command judges are
+  ([sealed.md](sealed.md#what-a-sealed-conversation-does-not-do)).
 
 ## What it makes observable, including from the CLI
 

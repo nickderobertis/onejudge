@@ -302,6 +302,34 @@ mod tests {
     }
 
     #[test]
+    fn the_sealed_doc_shows_the_refusals_as_this_build_words_them() {
+        let doc = include_str!("../../../../docs/sealed.md");
+        let side = |side: &str, domain: Option<&str>| SideDomain {
+            side: side.into(),
+            domain: domain.map(String::from),
+        };
+        for refusal in [
+            CliError::SealedSidesDiffer(SealedSides(vec![
+                side("worker", Some("acme")),
+                side("judge[review]", None),
+            ])),
+            CliError::SealedSideRefused {
+                kind: ProviderKind::Command,
+                label: "worker".into(),
+            },
+            CliError::SealedSideRefused {
+                kind: ProviderKind::Llmlint,
+                label: "lint".into(),
+            },
+        ] {
+            assert!(
+                doc.contains(&refusal.to_string()),
+                "docs/sealed.md does not show `{refusal}`"
+            );
+        }
+    }
+
+    #[test]
     fn a_refused_side_is_named_by_kind_and_label() {
         assert_eq!(
             CliError::SealedSideRefused {

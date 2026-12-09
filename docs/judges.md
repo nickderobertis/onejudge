@@ -283,6 +283,15 @@ sets `allow_writable_judges: true`, which accepts both hazards. A single judge
 has no one to race and is never refused; the worker still continues from
 whatever it left, which its `instructions` should say not to do.
 
+## A command judge in a sealed conversation
+
+A conversation sealed in a oneharness confidentiality domain refuses an
+`llmlint` judge, which selects its own harness, and allows a `command` judge,
+which onejudge starts inside the conversation's live area with its stdout and
+stderr captured. Its `message` reaches the sealed worker in full; nothing it
+printed leaves the domain. [sealed.md](sealed.md#a-command-judge-inside-the-domain)
+is the contract.
+
 ## The llmlint judge
 
 `kind: llmlint` is a judge that is not a model's opinion: its whole verdict is one

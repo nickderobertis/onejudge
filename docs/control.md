@@ -286,6 +286,14 @@ silently taken twice is a cost nothing else would account for.
 `a_redirected_supervisor_that_never_answers_the_contract_settles_the_run_bounded`
 drive the pair.
 
+## A sealed conversation
+
+A turn sealed in a confidentiality domain binds its socket inside the domain's
+live area, so `Report::control` and `Report::supervisor_control` are `null` and
+each `*_unavailable` holds a classification (`sealed`: a controllable turn was
+open; `unavailable`: one was refused). onejudge still redirects that turn for
+its own notes, dialling the sealed socket. See [sealed.md](sealed.md).
+
 ## Scope
 
 onejudge redirects a live turn only for a note sent into its own conversation. It
