@@ -1994,7 +1994,8 @@ fn one_process_holds_one_domains_live_area_and_shares_it_between_its_conversatio
             judge.display().to_string(),
         ))
         .unwrap();
-    let running = std::thread::spawn(move || embed(first).result.map(|summary| summary.completed));
+    let running =
+        std::thread::spawn(move || embed(first).result.ok().map(|summary| summary.completed));
     support::await_path(&held, "the first conversation's turn never opened");
     let opened = live_areas(&sandbox, DOMAIN);
     assert_eq!(opened.len(), 1, "{opened:?}");
@@ -2058,7 +2059,7 @@ fn one_process_holds_one_domains_live_area_and_shares_it_between_its_conversatio
 
     // The last conversation out removes it and restores the environment.
     release(&held);
-    assert_eq!(running.join().unwrap().ok(), Some(true));
+    assert_eq!(running.join().unwrap(), Some(true));
     assert!(live_areas(&sandbox, DOMAIN).is_empty());
     assert!(std::env::var_os(&area).is_none());
 }
@@ -2081,7 +2082,7 @@ fn a_sealed_conversation_does_not_export_its_area_over_a_running_unsealed_one() 
             USER,
         ))
         .unwrap();
-    let running = std::thread::spawn(move || embed(unsealed).result.map(|s| s.completed));
+    let running = std::thread::spawn(move || embed(unsealed).result.ok().map(|s| s.completed));
     support::await_path(&held, "the unsealed conversation's turn never opened");
 
     let plan = sandbox
@@ -2102,7 +2103,7 @@ fn a_sealed_conversation_does_not_export_its_area_over_a_running_unsealed_one() 
 
     // The unsealed conversation ends as it would have, and the process is free.
     release(&held);
-    assert_eq!(running.join().unwrap().ok(), Some(true));
+    assert_eq!(running.join().unwrap(), Some(true));
     let plan = sandbox
         .plan(&split_yaml("[[reply:sealed]]", &sealed, &sealed, USER))
         .unwrap();
