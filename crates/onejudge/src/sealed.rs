@@ -907,6 +907,21 @@ mod tests {
     }
 
     #[test]
+    fn a_domain_failure_is_named_by_oneharnesss_own_classification() {
+        for (error, token) in [
+            (DomainError::Invalid, "invalid"),
+            (DomainError::Io, "io"),
+            (DomainError::Key, "key"),
+            (DomainError::Authentication, "authentication"),
+        ] {
+            assert_eq!(
+                SealError::domain("acme", &error).to_string(),
+                format!("sealed conversation cannot use domain `acme`: {token}")
+            );
+        }
+    }
+
+    #[test]
     fn a_fell_through_reason_leaves_only_as_a_token() {
         assert_eq!(classification_token("rate_limit"), "rate_limit");
         assert_eq!(classification_token("quota"), "quota");

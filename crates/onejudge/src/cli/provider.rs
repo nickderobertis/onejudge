@@ -912,4 +912,189 @@ mod tests {
             Err(CliError::Config(_))
         ));
     }
+
+    /// A seal over a domain of its own under the system temporary directory,
+    /// the vault that seal keeps a side's words in, and the directory to remove.
+    #[cfg(unix)]
+    fn seal_in(
+        name: &str,
+    ) -> (
+        SideSeal,
+        std::sync::Arc<crate::sealed::Vault>,
+        std::path::PathBuf,
+    ) {
+        use oneharness_core::io::confidentiality::Domain;
+
+        let root = std::env::temp_dir().join(format!(
+            "onejudge-sealed-side-unit-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let declaration = serde_json::from_value(serde_json::json!({
+            "root": root.join("domain"),
+            "key": { "file": root.join("domain.key") },
+            "billing": "api-key",
+        }))
+        .expect("a domain declaration");
+        let domain = Domain::new("unit-sealed".to_string(), declaration).expect("a domain");
+        domain.init().expect("a fresh root and key");
+        let live = domain.open_live(name).expect("a live area");
+        let vault = std::sync::Arc::<crate::sealed::Vault>::default();
+        let seal = SideSeal::new("conversation", domain.name(), &live, vault.clone());
+        (seal, vault, root)
+    }
+
+    // Unix only, as the sealed journeys are: a domain's root and key are
+    // created with the owner-only modes oneharness gives them there.
+    #[cfg(unix)]
+    #[test]
+    fn every_call_of_a_sealed_side_fails_as_its_classification_and_keeps_the_words() {
+        use crate::{JudgeKind, TurnOutcome};
+
+        // The backend is real and cannot start: its failure names the program,
+        // which is the content a sealed side must not hand back.
+        const PROGRAM: &str = "/nonexistent/qzcanary-sealed-side-program";
+        let (seal, vault, scratch) = seal_in("every-call");
+        // A seal prints as its side and domain: never its environment or the
+        // live area's path, which are under the domain root.
+        let printed = format!("{seal:?}");
+        assert!(printed.contains("conversation") && printed.contains("unit-sealed"));
+        assert!(
+            !printed.contains(&scratch.display().to_string()),
+            "{printed}"
+        );
+        let backend =
+            AnyProvider::Command(CommandProvider::new(vec![PROGRAM.to_string()]).unwrap());
+        let side = backend.sealed(&seal);
+        assert!(matches!(side, AnyProvider::Sealed(_)));
+
+        let skill = SkillRef {
+            name: "demo",
+            dir: ".",
+            instructions: "",
+            required_skills: &[],
+        };
+        let supervisor = SupervisorQuery {
+            task: "task",
+            persona: "reviewer",
+            done_when: None,
+            worktree: ".",
+            history_name: "unused",
+            notes: &[],
+            turn: TurnOutcome::Taken,
+            turn_index: 1,
+        };
+        let judge = JudgeQuery {
+            kind: JudgeKind::Boolean,
+            criterion: "done",
+            scale: None,
+        };
+        let evidence = EvidenceContext::default();
+        let message = |error: crate::Error| error.to_string();
+        let failed: Vec<(&str, String)> = vec![
+            (
+                "worker",
+                side.respond(&skill, &[], None).map(drop).unwrap_err(),
+            ),
+            (
+                "worker",
+                side.respond_streaming(&skill, &[], None, &mut |_| ControlFlow::Continue(()))
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+            (
+                "worker",
+                side.respond_observing(&skill, &[], None, &mut |_| ControlFlow::Continue(()))
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+            (
+                "worker",
+                side.respond_with_history(&skill, &[], None, &mut |_| ControlFlow::Continue(()))
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.simulate_user("persona", &[], None)
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.supervise(&supervisor, &[], None)
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.supervise_with_evidence(&supervisor, &[], None, evidence)
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.supervise_observing(&supervisor, &[], None, evidence, &mut |_| {
+                    ControlFlow::Continue(())
+                })
+                .map(drop)
+                .unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.judge(&judge, &[]).map(drop).unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.judge_with_evidence(&judge, &[], evidence)
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.assess("prompt", &[]).map(drop).unwrap_err(),
+            ),
+            (
+                "judge[oneharness]",
+                side.assess_with_evidence("prompt", &[], evidence)
+                    .map(drop)
+                    .unwrap_err(),
+            ),
+        ]
+        .into_iter()
+        .map(|(label, error)| (label, message(error)))
+        .collect();
+        for (label, error) in &failed {
+            // The side's label and the error kind, and no word of the failure.
+            assert!(
+                error.ends_with(&format!("sealed side {label} failed: kind=spawn")),
+                "{error}"
+            );
+            assert!(!error.contains("qzcanary"), "{error}");
+        }
+
+        // What does not fail is the backend's own answer, unchanged.
+        side.reset_telemetry();
+        side.set_history_scope(None);
+        side.set_judge_label("scan");
+        side.set_judged_file(None);
+        assert!(!side.reports_skill_delivery());
+        assert!(side.supervises_lost_turns());
+        assert!(side.take_judge_link().is_none());
+        assert!(side.take_judge_tools().is_empty());
+        assert!(side.take_judge_decisions().is_empty());
+        assert!(side.invocation_telemetry().is_empty());
+        assert!(side.spawned_processes().is_empty());
+        assert!(side
+            .turn_control(crate::Party::Worker, "session", ".")
+            .is_none());
+        assert!(side.control().address().is_none());
+        assert!(side.supervisor_control().address().is_none());
+
+        // And every failure's words are kept for the sealed report.
+        let kept = vault.document(serde_json::json!({})).to_string();
+        assert!(kept.matches(PROGRAM).count() >= failed.len(), "{kept}");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
 }
