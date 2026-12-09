@@ -166,6 +166,12 @@
 //! that satisfies the domain. This double answers it as an API-key account, or
 //! — under `ONEJUDGE_FAKE_HARNESS_ACCOUNT=subscription` — as a subscription
 //! login, which an `api-key` domain refuses before the prompt leaves.
+//! `ONEJUDGE_FAKE_HARNESS_START_LOG` names a file each turn-taking invocation
+//! appends `{"event":"started","identity":…}` to the moment it starts, and
+//! `{"event":"billing-handshake","identity":…,"account":…}` when it answers the
+//! handshake, `identity` being `ONEJUDGE_FAKE_HARNESS_IDENTITY` as the variant
+//! that started it set it — so a journey counts the candidates of a chain that
+//! were ever started, whether or not a prompt reached them.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -231,6 +237,7 @@ fn main() {
     if conversation::is_compaction(&args) {
         std::process::exit(conversation::compact(&args, emit));
     }
+    log_start(&serde_json::json!({"event": "started"}));
     let (prompt, stdin) = steering(&args);
     if let Some(path) = marker(&prompt, "record-harness") {
         record_invocation(&path, &args, &stdin, system_file(&args).as_deref());
@@ -993,14 +1000,21 @@ fn read_prompt_frame(buffer: &mut String) -> std::io::Result<usize> {
     if request["type"] != "control_request" || request["request"]["subtype"] != "initialize" {
         return Ok(read);
     }
-    let account = match std::env::var("ONEJUDGE_FAKE_HARNESS_ACCOUNT").as_deref() {
-        Ok("subscription") => serde_json::json!({
-            "apiKeySource": "none", "apiProvider": "firstParty", "tokenSource": "claude.ai",
-        }),
-        _ => serde_json::json!({
-            "apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty", "tokenSource": "none",
-        }),
+    let (answered, account) = match std::env::var("ONEJUDGE_FAKE_HARNESS_ACCOUNT").as_deref() {
+        Ok("subscription") => (
+            "subscription",
+            serde_json::json!({
+                "apiKeySource": "none", "apiProvider": "firstParty", "tokenSource": "claude.ai",
+            }),
+        ),
+        _ => (
+            "api-key",
+            serde_json::json!({
+                "apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty", "tokenSource": "none",
+            }),
+        ),
     };
+    log_start(&serde_json::json!({"event": "billing-handshake", "account": answered}));
     emit(
         &serde_json::json!({
             "type": "control_response",
@@ -1014,6 +1028,20 @@ fn read_prompt_frame(buffer: &mut String) -> std::io::Result<usize> {
     );
     buffer.clear();
     std::io::BufRead::read_line(&mut std::io::stdin().lock(), buffer)
+}
+
+/// Append `event` to the file `ONEJUDGE_FAKE_HARNESS_START_LOG` names, tagged
+/// with the identity the variant that started this harness gave it.
+fn log_start(event: &serde_json::Value) {
+    let Some(path) = std::env::var("ONEJUDGE_FAKE_HARNESS_START_LOG")
+        .ok()
+        .filter(|path| !path.is_empty())
+    else {
+        return;
+    };
+    let mut event = event.clone();
+    event["identity"] = serde_json::json!(std::env::var("ONEJUDGE_FAKE_HARNESS_IDENTITY").ok());
+    log_event(&path, &event);
 }
 
 /// Write `text` as one raw line on stderr, flushed.

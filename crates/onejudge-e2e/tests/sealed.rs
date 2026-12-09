@@ -1226,29 +1226,49 @@ fn a_sealed_conversation_whose_harness_side_fails_names_the_side_and_its_exit_on
 
 #[test]
 fn a_sealed_side_whose_credential_the_domain_refuses_fails_classified_as_billing() {
-    // The domain bills by API key and the harness answers the handshake as a
-    // subscription account: oneharness refuses before the prompt leaves, and
-    // the run fails naming the side, classified as oneharness classified it —
-    // never `auth`, since the credential is present and valid.
+    // The domain bills by API key and the chain's first twin answers the
+    // handshake as a subscription account: oneharness refuses before the
+    // prompt leaves, and the run fails naming the side, classified as
+    // oneharness classified it — never `auth`, since the credential is present
+    // and valid. The second twin is an API-key account that would serve the
+    // turn, and it is never started: a billing refusal ends the conversation
+    // rather than falling through, where a quota refusal on the same chain
+    // (the journey below) does fall through.
     let sandbox = Sandbox::new("sealed-billing-refused");
     let domain = sandbox.init_domain(DOMAIN);
-    let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
-    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
+    let starts = sandbox.root.join("starts.jsonl");
+    let started = |identity: &str| {
+        vec![
+            (
+                "ONEJUDGE_FAKE_HARNESS_START_LOG",
+                starts.display().to_string(),
+            ),
+            ("ONEJUDGE_FAKE_HARNESS_IDENTITY", identity.to_string()),
+        ]
+    };
+    let mut refused_account = started("first");
+    refused_account.push(("ONEJUDGE_FAKE_HARNESS_ACCOUNT", "subscription".to_string()));
+    let worker = sandbox.chain_config(
+        "worker.toml",
+        Some(DOMAIN),
+        &[DOMAIN],
+        &[("first", &refused_account), ("second", &started("second"))],
+    );
+    let mut judging = passing("judge");
+    judging.extend(started("judge"));
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &judging);
     let (task, _) = worker_task("");
     let config = sandbox.config(&split_yaml(&task, &worker, &judge, USER));
-    let account = [(
-        "ONEJUDGE_FAKE_HARNESS_ACCOUNT".to_string(),
-        "subscription".to_string(),
-    )];
 
     for (format, flags) in FORMATS {
+        let _ = std::fs::remove_file(&starts);
         let mut args = vec!["run", config.as_str()];
         args.extend(flags);
         let run = swept_run(
             &sandbox,
             &domain,
             format,
-            sandbox.onejudge(&args, &account),
+            sandbox.onejudge(&args, &[]),
             2,
             &[],
         );
@@ -1261,8 +1281,49 @@ fn a_sealed_side_whose_credential_the_domain_refuses_fails_classified_as_billing
         // what was refused reaches the attribution as oneharness spells it.
         let document = &run.document;
         assert_eq!(document["error"]["kind"], "other", "{format}: {document}");
-        let refused = &document["telemetry"]["attribution"][0]["candidates"][0];
-        assert_eq!(refused["failure_kind"], "billing", "{format}: {document}");
+        let attribution = document["telemetry"]["attribution"]
+            .as_array()
+            .expect("the failed run is attributed");
+        assert_eq!(attribution.len(), 1, "{format}: one turn, {document}");
+        let turn = &attribution[0];
+        // The chain's one attempt is the refused twin: it is the only
+        // candidate recorded, and nothing was fallen through to.
+        let candidates = turn["candidates"].as_array().expect("the attempts");
+        assert_eq!(candidates.len(), 1, "{format}: {document}");
+        assert_eq!(
+            candidates[0]["harness_id"], "claude-code:first",
+            "{format}: {document}"
+        );
+        assert_eq!(
+            candidates[0]["failure_kind"], "billing",
+            "{format}: {document}"
+        );
+        assert_eq!(turn["ran"], "claude-code:first", "{format}: {document}");
+        assert!(turn.get("fell_through").is_none(), "{format}: {document}");
+        assert!(
+            !document.to_string().contains("claude-code:second"),
+            "{format}: the second twin is named nowhere, {document}"
+        );
+
+        // What the harness processes themselves recorded: the first twin
+        // started and answered the handshake as a subscription account, and
+        // that is every process of this run — not the second twin, not the
+        // judge's harness.
+        let recorded: Vec<serde_json::Value> = std::fs::read_to_string(&starts)
+            .expect("the first twin was started")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one JSON line"))
+            .collect();
+        assert_eq!(
+            recorded,
+            [
+                serde_json::json!({"event": "started", "identity": "first"}),
+                serde_json::json!({
+                    "event": "billing-handshake", "account": "subscription", "identity": "first",
+                }),
+            ],
+            "{format}"
+        );
     }
     assert!(
         sandbox.prompts().is_empty(),
