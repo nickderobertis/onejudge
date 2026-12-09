@@ -47,8 +47,13 @@ struct Sandbox {
 impl Sandbox {
     fn new(name: &str) -> Self {
         // Neither the host's oneharness overrides nor its user file may reach a
-        // journey, in this process (the library seam) or in a child.
+        // journey, in this process (the library seam) or in a child. The one
+        // name kept is where the gate built the doubles: under coverage they
+        // are not beside this test binary, so scrubbing it loses them.
         for (key, _) in std::env::vars() {
+            if key == doubles::DOUBLES_DIR_ENV {
+                continue;
+            }
             if key.starts_with("ONEHARNESS_") || key.starts_with("ONEJUDGE_") {
                 std::env::remove_var(key);
             }
