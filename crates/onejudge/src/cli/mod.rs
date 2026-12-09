@@ -14,11 +14,14 @@
 mod config;
 mod idle;
 mod provider;
+mod seal;
 mod text;
 mod watch;
 
 use std::io::{Read as _, Write};
 use std::ops::ControlFlow;
+
+use oneharness_core::io::confidentiality::Domain;
 use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEnum};
@@ -26,7 +29,8 @@ use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEn
 use crate::{Engine, JudgeKind, JudgeValue, NamedVerdict, Observation, Report, StreamEvent, Usage};
 
 pub use config::{Config, Eval, EvalKind, JudgeSpec, Overrides, Plan, ProviderKind, ProviderSpec};
-pub use provider::AnyProvider;
+pub use provider::{AnyProvider, SealedSide};
+pub use seal::SealedSides;
 
 /// The default config filename, looked up in the working directory when `run` is
 /// given no explicit config path.
@@ -58,11 +62,11 @@ pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 /// report changed. The linked core may be newer than the one this floor embeds
 /// so long as both write the same report schema: what ties the two is
 /// [`MIN_ONEHARNESS_REPORT_SCHEMA`], and the gate below is written against that.
-const MIN_ONEHARNESS: &str = "0.34.0";
+const MIN_ONEHARNESS: &str = "0.35.0";
 
 /// The oneharness **report schema** the [`MIN_ONEHARNESS`] CLI writes, read off
-/// the `oneharness-core` that release embeds (`oneharness` 0.34.0 depends on
-/// `^0.37.0`, whose `domain::report::SCHEMA_VERSION` is `0.17`). The gate holds
+/// the `oneharness-core` that release embeds (`oneharness` 0.35.0 depends on
+/// `^0.38.0`, whose `domain::report::SCHEMA_VERSION` is `0.19`). The gate holds
 /// the linked core's declared schema equal to it (see [`MIN_ONEHARNESS`] for why
 /// the schema, not a version, is what ties the two), so a relink that moves the
 /// report fails until the floor and this constant follow.
@@ -71,11 +75,12 @@ const MIN_ONEHARNESS: &str = "0.34.0";
 /// operator sees names a schema, and a second number in a CLI message would be
 /// one more copy to drift.
 #[cfg(test)]
-const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.17";
+const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.19";
 
 /// The oldest `oneharness-core` this crate may be built against: the release
-/// that parses report schema `0.17`, the one [`MIN_ONEHARNESS`] writes, and the
-/// first with `skills::locate`, `RunRequest::required_skills` and
+/// that parses report schema `0.19`, the one [`MIN_ONEHARNESS`] writes, and the
+/// first with confidentiality domains (`io::confidentiality`, `domain::shape`),
+/// which a sealed conversation is built on. From 0.37.0 it has `skills::locate`, `RunRequest::required_skills` and
 /// `RunResult::skills`, which a conversation's required skills ride. From
 /// 0.34.0 it declares `[harness.codex] skip_git_repo_check`, without which every
 /// config onejudge reads with the linked loader refuses that key. From 0.33.1 it
@@ -88,7 +93,7 @@ const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.17";
 /// layered config list and per-run history pointer reader. The manifest requirement is held to it by
 /// the gate below.
 #[cfg(test)]
-const MIN_ONEHARNESS_CORE: &str = "0.37.0";
+const MIN_ONEHARNESS_CORE: &str = "0.38.0";
 
 /// Errors surfaced by the CLI. Config/validation problems are separated from IO
 /// and engine failures so the entrypoint can exit with a fitting code.
@@ -104,6 +109,26 @@ pub enum CliError {
     /// A failure from the engine / provider while driving the run.
     #[error("run failed: {0}")]
     Engine(#[from] crate::Error),
+    /// Two sides of the conversation resolve to different confidentiality
+    /// domains — a sealed side beside an unsealed one, or two domains. The
+    /// simulated user reads every word the worker writes, so one unsealed side
+    /// would carry a sealed side's content out; the run is refused before any
+    /// turn. Carries each harness side and the domain it resolved to.
+    #[error("sealed sides differ: {0}")]
+    SealedSidesDiffer(SealedSides),
+    /// A sealed conversation holds a side that cannot be sealed: a `kind:
+    /// command` worker or a `kind: llmlint` judge, each of which chooses its own
+    /// harness and model. Refused before any provider is built.
+    #[error("sealed conversation refuses {kind} side {label}: it cannot be sealed")]
+    SealedSideRefused {
+        /// The refused side's `kind`: `command` or `llmlint`.
+        kind: &'static str,
+        /// `worker`, or the judge's label.
+        label: String,
+    },
+    /// The conversation's domain could not be opened.
+    #[error("{0}")]
+    Seal(#[from] crate::SealError),
 }
 
 /// `onejudge` — drive a harness through a simulated-user loop to complete a task.
@@ -998,6 +1023,12 @@ pub struct RunFailure {
     /// recorded as `error` beside the ones that decided. Empty for a bare
     /// provider.
     pub judge_decisions: Vec<crate::JudgedTurn>,
+    /// Where a failed **sealed** conversation's full failure is kept in its
+    /// domain's store: the error's own words, the telemetry and decisions above
+    /// unshaped, and every child's captured stdout and stderr. `None` for an
+    /// unsealed run, and for a sealed one whose store could not be written.
+    /// Sealed, every other field here is the outward shape (`docs/sealed.md`).
+    pub sealed_report: Option<crate::SealedRef>,
 }
 
 impl From<CliError> for Box<RunFailure> {
@@ -1007,6 +1038,7 @@ impl From<CliError> for Box<RunFailure> {
             telemetry: None,
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         })
     }
 }
@@ -1140,8 +1172,238 @@ fn execute(
     plan: Plan,
     on_observation: Option<&mut ObservationSink<'_>>,
 ) -> Result<RunSummary, Box<RunFailure>> {
+    // Resolved again here, from the directory the run really uses: an embedder
+    // may have moved the worktree since the plan was built, and what decides
+    // whether a conversation is sealed is the configuration its turns will load.
+    let sealing = seal::resolve(
+        &plan.provider,
+        std::path::Path::new(&plan.conversation.skill.dir),
+    )
+    .and_then(|domain| match (&plan.domain, &domain) {
+        (Some(planned), found) if found.as_ref().map(Domain::name) != Some(planned) => {
+            Err(CliError::Config(format!(
+                "the plan names domain `{planned}`, but its sides resolve to {} from the \
+                 directory the run uses; resolve the plan again after moving its worktree",
+                found
+                    .as_ref()
+                    .map_or("no domain".to_string(), |domain| format!(
+                        "domain `{}`",
+                        domain.name()
+                    ))
+            )))
+        }
+        _ => domain.map(Sealing::open).transpose(),
+    });
+    let mut sealing = match sealing {
+        Ok(Some(sealing)) => sealing,
+        Ok(None) => return execute_in(plan, on_observation, None),
+        Err(error) => {
+            if let Some(inbox) = &plan.notes {
+                // No conversation will ever read the plan's note channel.
+                crate::engine::close_unread(inbox);
+            }
+            return Err(error.into());
+        }
+    };
+    // One boundary for everything the run hands back: each observation as it
+    // happens, then the summary or the failure.
+    let result = match on_observation {
+        Some(sink) => {
+            let mut shaped =
+                |observation: &Observation<'_>| crate::sealed::observe(observation, sink);
+            execute_in(plan, Some(&mut shaped), Some(&sealing))
+        }
+        None => execute_in(plan, None, Some(&sealing)),
+    };
+    let outward = sealing.outward(result);
+    match sealing.close() {
+        Ok(()) => outward,
+        // Plaintext left in a live area is a failure of the seal, whatever the
+        // conversation itself came to.
+        Err(error) => Err(Box::new(match outward {
+            Ok(summary) => RunFailure {
+                error: error.into(),
+                telemetry: summary.report.telemetry,
+                processes: summary.report.processes,
+                judge_decisions: summary.report.judge_decisions,
+                sealed_report: summary.report.sealed_report,
+            },
+            Err(failure) => RunFailure {
+                error: error.into(),
+                ..*failure
+            },
+        })),
+    }
+}
+
+/// A sealed conversation's hold on its domain: the live area both sides run
+/// in, and the seal every side's content is kept under.
+struct Sealing {
+    domain: Domain,
+    scope: crate::sealed::Scope,
+    seal: crate::sealed::SideSeal,
+}
+
+impl Sealing {
+    /// Enter `domain`'s live area — inherited, shared with another conversation
+    /// of this process, or opened for this one.
+    fn open(domain: Domain) -> Result<Self, CliError> {
+        let scope = crate::sealed::Scope::enter(&domain)?;
+        let seal = crate::sealed::SideSeal::new(
+            "conversation",
+            domain.name(),
+            scope.live(),
+            std::sync::Arc::default(),
+        );
+        Ok(Self {
+            domain,
+            scope,
+            seal,
+        })
+    }
+
+    /// Leave the live area, removing it if this conversation was the last in
+    /// one onejudge opened.
+    fn close(&mut self) -> Result<(), crate::SealError> {
+        self.scope.release(self.domain.name())
+    }
+
+    /// What a finished run hands back: the full result stored in the domain,
+    /// and its outward shape — classification and activity only — returned.
+    fn outward(
+        &self,
+        result: Result<RunSummary, Box<RunFailure>>,
+    ) -> Result<RunSummary, Box<RunFailure>> {
+        let vault = self.seal.vault();
+        match result {
+            Ok(summary) => {
+                let report = &summary.report;
+                let completion = if report.stopped_early {
+                    crate::sealed::Completion::Interrupted
+                } else if report.completion_reason.is_some() {
+                    crate::sealed::Completion::Completed
+                } else if summary.hit_max_turns {
+                    crate::sealed::Completion::TurnLimit
+                } else {
+                    crate::sealed::Completion::NotCompleted
+                };
+                let document = vault.document(serde_json::json!({
+                    "report": report,
+                    "completed": summary.completed,
+                    "hit_max_turns": summary.hit_max_turns,
+                    "done_when": summary.done_when.as_ref().map(|done| serde_json::json!({
+                        "criterion": done.criterion,
+                        "satisfied": done.satisfied,
+                    })),
+                    "evals": summary.eval_results.iter().map(|eval| serde_json::json!({
+                        "criterion": eval.criterion,
+                        "reason": eval.reason,
+                    })).collect::<Vec<_>>(),
+                }));
+                match crate::sealed::store(&self.domain, &document) {
+                    Ok(reference) => Ok(RunSummary {
+                        report: crate::sealed::report(
+                            report,
+                            self.domain.name(),
+                            completion,
+                            reference,
+                        ),
+                        completed: summary.completed,
+                        hit_max_turns: summary.hit_max_turns,
+                        max_turns: summary.max_turns,
+                        done_when: summary.done_when.map(|done| DoneWhen {
+                            criterion: String::new(),
+                            satisfied: done.satisfied,
+                        }),
+                        eval_results: summary
+                            .eval_results
+                            .into_iter()
+                            .map(|eval| EvalResult {
+                                criterion: String::new(),
+                                outcome: eval.outcome,
+                                reason: String::new(),
+                            })
+                            .collect(),
+                    }),
+                    // A report that could not be kept in the domain is not
+                    // returned in any shape: the run has no full copy.
+                    Err(error) => Err(Box::new(RunFailure {
+                        error: error.into(),
+                        telemetry: report.telemetry.as_ref().map(crate::sealed::telemetry),
+                        processes: crate::sealed::processes(&report.processes),
+                        judge_decisions: crate::sealed::decisions(&report.judge_decisions),
+                        sealed_report: None,
+                    })),
+                }
+            }
+            Err(failure) => {
+                let document = vault.document(serde_json::json!({
+                    "failure": FailureReport::new(&failure),
+                }));
+                Err(Box::new(RunFailure {
+                    error: self.classified(failure.error),
+                    telemetry: failure.telemetry.as_ref().map(crate::sealed::telemetry),
+                    processes: crate::sealed::processes(&failure.processes),
+                    judge_decisions: crate::sealed::decisions(&failure.judge_decisions),
+                    sealed_report: crate::sealed::store(&self.domain, &document).ok(),
+                }))
+            }
+        }
+    }
+
+    /// `error` as it leaves the domain: the failing side's label, the error
+    /// kind and a child's exit — never the words, which a child's stderr, an
+    /// unparsed answer or a path under the domain root can be among.
+    fn classified(&self, error: CliError) -> CliError {
+        const FAILED: &str = "sealed conversation failed";
+        match error {
+            CliError::Engine(crate::Error::Provider { context, kind, .. }) => {
+                let failure = self.seal.vault().failure_for(&context);
+                // A context is an op, or an op and a judge's label; anything
+                // else is somebody's words.
+                let named = context
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '[' | ']'));
+                CliError::Engine(crate::Error::Provider {
+                    context: if named { context } else { "run".to_string() },
+                    message: failure.map_or_else(
+                        || {
+                            format!(
+                                "{FAILED}: kind={}",
+                                kind.map_or("unclassified", crate::ProviderErrorKind::as_str)
+                            )
+                        },
+                        |failure| failure.classification(),
+                    ),
+                    kind,
+                })
+            }
+            CliError::Engine(crate::Error::Invalid(_)) => {
+                CliError::Engine(crate::Error::Invalid(format!("{FAILED}: kind=invalid")))
+            }
+            CliError::Config(_) => CliError::Config(format!("{FAILED}: kind=config")),
+            CliError::Io(error) => CliError::Io(std::io::Error::new(
+                error.kind(),
+                format!("{FAILED}: kind=io"),
+            )),
+            classified @ (CliError::SealedSidesDiffer(_)
+            | CliError::SealedSideRefused { .. }
+            | CliError::Seal(_)) => classified,
+        }
+    }
+}
+
+/// [`execute`] for a plan whose domain is settled: `sealing` is the
+/// conversation's seal, or `None` for an unsealed one — which runs exactly as
+/// it did before domains existed.
+fn execute_in(
+    plan: Plan,
+    on_observation: Option<&mut ObservationSink<'_>>,
+    sealing: Option<&Sealing>,
+) -> Result<RunSummary, Box<RunFailure>> {
     let Plan {
         provider,
+        domain: _,
         settings,
         conversation,
         evals,
@@ -1173,9 +1435,17 @@ fn execute(
         Some(hook) => built?.with_spawn_hook(hook),
         None => built?,
     };
+    let backend = match sealing {
+        Some(sealing) => backend.sealed(&sealing.seal),
+        None => backend,
+    };
     let engine = match notes {
         Some(inbox) => Engine::new(&backend, settings).with_notes(inbox),
         None => Engine::new(&backend, settings),
+    };
+    let engine = match sealing {
+        Some(sealing) => engine.sealed_in(sealing.seal.clone()),
+        None => engine,
     };
     // Read the engine's telemetry once the loop is done, whichever way it ended, so
     // a failure still carries which harness identities the run attempted.
@@ -1287,6 +1557,7 @@ fn execute(
             telemetry: engine.telemetry(),
             processes: engine.spawned_processes(),
             judge_decisions: engine.judge_decisions(),
+            sealed_report: None,
         })
     })
 }
@@ -1628,6 +1899,16 @@ pub struct FailureReport {
     /// failure, the failed turn included. Absent for a bare provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judge_decisions: Vec<crate::JudgedTurn>,
+    /// The confidentiality domain the failed conversation was sealed in. Absent
+    /// for an unsealed one. Present, `error.message` is a classification — the
+    /// failing side's label, the error kind and a child's exit — and the
+    /// telemetry and decisions are their outward shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// The reference of the full failure in the domain's store, the error's own
+    /// words and every child's captured stdout and stderr included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_report: Option<crate::SealedRef>,
 }
 
 /// The failure itself, with the classification a caller branches on.
@@ -1652,12 +1933,23 @@ impl FailureReport {
                 message: failure.error.to_string(),
                 kind: match &failure.error {
                     CliError::Engine(error) => error.kind(),
-                    CliError::Config(_) | CliError::Io(_) => None,
+                    CliError::Config(_)
+                    | CliError::Io(_)
+                    | CliError::SealedSidesDiffer(_)
+                    | CliError::SealedSideRefused { .. }
+                    | CliError::Seal(_) => None,
                 },
             },
             telemetry: failure.telemetry.clone(),
             processes: failure.processes.clone(),
             judge_decisions: failure.judge_decisions.clone(),
+            domain: failure.sealed_report.as_ref().and_then(|reference| {
+                reference
+                    .to_string()
+                    .split_once(':')
+                    .map(|(d, _)| d.to_string())
+            }),
+            sealed_report: failure.sealed_report.clone(),
         }
     }
 }
@@ -1710,6 +2002,8 @@ mod tests {
             duration_ms: None,
             status: None,
             timing_source: None,
+            category: None,
+            chars: None,
         };
         assert_eq!(render(&said).as_deref(), Some("› hi"));
         let request = oneharness_core::io::run::RunRequest {

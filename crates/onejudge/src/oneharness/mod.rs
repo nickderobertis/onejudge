@@ -17,7 +17,7 @@
 //! onejudge's history default layered beneath it. Scaffold both with `onejudge
 //! init` (which shells out to `oneharness init`).
 //!
-//! It targets **oneharness v0.34.0+**, the first release writing the report
+//! It targets **oneharness v0.35.0+**, the first release writing the report
 //! schema the linked core parses and accepting `run --require-skill`. Its `run-started` stream line announces
 //! each candidate's history before its events. Older streams remain readable,
 //! but emit no history opening. The CLI also accepts the repeated `run --config`
@@ -490,6 +490,9 @@ pub struct OneharnessProvider {
     /// `turn=` history label; set on entry to each judge-side call.
     labelled_turn: Cell<usize>,
     spawner: Spawner,
+    /// Set when the conversation is sealed: the worker side's seal and the
+    /// judge side's.
+    seal: Option<(crate::sealed::SideSeal, crate::sealed::SideSeal)>,
 }
 
 impl Default for OneharnessProvider {
@@ -530,6 +533,36 @@ impl OneharnessProvider {
             history_scope: RefCell::new(None),
             labelled_turn: Cell::new(0),
             spawner: Spawner::default(),
+            seal: None,
+        }
+    }
+
+    /// Run both sides inside a sealed conversation's live area.
+    ///
+    /// A sealed turn always runs through the linked engine **in process**,
+    /// whatever seam the provider was built for: that is the only seam on which
+    /// oneharness hands a caller inside the domain the turn's content, and a
+    /// spawned `oneharness run` prints the outward shape alone — a conversation
+    /// whose judge could read nothing the worker wrote. oneharness's full report
+    /// of each turn, the harness child's stdout and stderr included, is kept for
+    /// the conversation's sealed report.
+    #[cfg(feature = "cli")]
+    #[must_use]
+    pub(crate) fn with_seal(
+        mut self,
+        worker: crate::sealed::SideSeal,
+        judge: crate::sealed::SideSeal,
+    ) -> Self {
+        self.seal = Some((worker, judge));
+        self
+    }
+
+    /// The spawned `oneharness` this turn runs as, or `None` in process — which
+    /// is every turn of a sealed conversation.
+    fn spawned_bin(&self) -> Option<&str> {
+        match (&self.execution, &self.seal) {
+            (Execution::Process(bin), None) => Some(bin),
+            _ => None,
         }
     }
 
@@ -732,10 +765,17 @@ impl OneharnessProvider {
         let posture = match posture::resolve(&configs, worktree) {
             Ok(posture) => Some(posture),
             Err(e) => {
-                eprintln!(
-                    "onejudge: warning — {e}; the judge's posture is unknown, so none is \
-                     recorded"
-                );
+                // oneharness's words name the configuration; in a sealed
+                // conversation only that the posture is unknown leaves.
+                match &self.seal {
+                    Some(_) => eprintln!(
+                        "onejudge: warning — the judge's posture is unknown, so none is recorded"
+                    ),
+                    None => eprintln!(
+                        "onejudge: warning — {e}; the judge's posture is unknown, so none is \
+                         recorded"
+                    ),
+                }
                 None
             }
         };
@@ -817,10 +857,18 @@ impl OneharnessProvider {
     /// none.
     fn control_unavailable(&self, party: &PartyControl, reason: impl Into<String>) {
         let reason = reason.into();
-        eprintln!(
-            "onejudge: warning — no out-of-band turn control for this run's {} side: {reason}",
-            party.party
-        );
+        // A refusal is oneharness's own words, which can name a socket inside
+        // the live area: a sealed conversation says only that there is none.
+        match &self.seal {
+            Some(_) => eprintln!(
+                "onejudge: warning — no out-of-band turn control for this run's {} side",
+                party.party
+            ),
+            None => eprintln!(
+                "onejudge: warning — no out-of-band turn control for this run's {} side: {reason}",
+                party.party
+            ),
+        }
         *party.outcome.borrow_mut() = ControlOutcome::Unavailable(reason);
     }
 
@@ -1241,7 +1289,7 @@ impl OneharnessProvider {
     fn run(&self, op: &str, spec: &TurnSpec) -> Result<Invocation> {
         let spec = self.history_spec(spec)?;
         let spec = &spec;
-        let Execution::Process(bin) = &self.execution else {
+        let Some(bin) = self.spawned_bin() else {
             let invocation = library::run_buffered(op, spec)?;
             // Recorded before the failure is surfaced, exactly as the spawning
             // seam does: a failed invocation is the one whose per-candidate
@@ -1294,7 +1342,7 @@ impl OneharnessProvider {
     ) -> Result<library::Streamed> {
         let spec = self.history_spec(spec)?;
         let spec = &spec;
-        let Execution::Process(bin) = &self.execution else {
+        let Some(bin) = self.spawned_bin() else {
             let result = library::run_streaming(op, spec, on_event)?;
             if let library::Streamed::Finished(invocation) = &result {
                 self.record(op, invocation);
@@ -1412,6 +1460,10 @@ impl OneharnessProvider {
         } else {
             TelemetryRole::Judge
         };
+        if let Some((worker, judge)) = &self.seal {
+            let side = if op == "respond" { worker } else { judge };
+            side.harness(op, &invocation.report, invocation.ran);
+        }
         if self.control {
             let party = match op {
                 "respond" => Some(&self.agent),
@@ -1695,8 +1747,14 @@ impl OneharnessProvider {
                 } else {
                     "the supervisor's answer"
                 };
+                // The problem quotes the answer it could not read, which is the
+                // supervisor's prose: a sealed conversation counts the re-ask only.
+                let problem = match &self.seal {
+                    Some(_) => String::new(),
+                    None => format!(" ({problem})"),
+                };
                 eprintln!(
-                    "onejudge: warning — {why} did not parse ({problem}); asking again (re-ask {} \
+                    "onejudge: warning — {why} did not parse{problem}; asking again (re-ask {} \
                      of {SUPERVISOR_REASK_LIMIT}). That is another judge invocation, on the run's \
                      usage and telemetry.",
                     ask.attempt + 1
@@ -1867,7 +1925,12 @@ impl Provider for OneharnessProvider {
         if !self.control || control_platform_reason(cfg!(unix)).is_some() {
             return None;
         }
-        let dir = oneharness_core::io::session::resolve_dir(None)?;
+        // A sealed run's session store is inside its live area, wherever this
+        // process's own default would be.
+        let dir = match &self.seal {
+            Some((worker, _)) => worker.session_dir().to_path_buf(),
+            None => oneharness_core::io::session::resolve_dir(None)?,
+        };
         Some(ControlAddress {
             session: oneharness_core::domain::history::sanitize_name(session),
             session_dir: dir.display().to_string(),

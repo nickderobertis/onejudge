@@ -32,8 +32,15 @@ impl Plan {
     /// Call [`IdleCompaction::run`] only while no turn of this conversation is
     /// open — between a supervisor's close and the next worker turn, or between
     /// two runs continued under one `session`.
+    ///
+    /// A **sealed** plan's handle is likewise not configured: a compaction runs
+    /// outside the conversation, after its live area is gone, and reports what
+    /// its child printed (`docs/sealed.md`).
     #[must_use]
     pub fn idle_compaction(&self) -> IdleCompaction {
+        if self.domain.is_some() {
+            return IdleCompaction::new(Vec::new());
+        }
         let thresholds = self.settings.idle_compact;
         let cwd = PathBuf::from(&self.conversation.skill.dir);
         let hook = self.spawn_hook.as_ref();

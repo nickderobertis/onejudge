@@ -98,6 +98,7 @@ mod oneharness;
 mod panel;
 mod provider;
 mod report;
+mod sealed;
 #[cfg(feature = "skill")]
 mod skill;
 mod spawn;
@@ -151,6 +152,7 @@ pub use report::{
     Decision, JudgeDecision, JudgedTurn, NamedVerdict, Report, RequiredSkill, SkillTurnDelivery,
     SCHEMA_VERSION,
 };
+pub use sealed::{SealError, SealedRef};
 #[cfg(feature = "sdk-schema")]
 pub mod sdk_schema;
 #[cfg(feature = "skill")]

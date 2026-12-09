@@ -508,6 +508,10 @@ impl Config {
         }
 
         let skill = build_skill(self.skill, self.system_prompt.unwrap_or_default())?;
+        // Before anything else is asked of the provider: a conversation whose
+        // sides do not share one confidentiality domain never runs a turn.
+        let domain = super::seal::resolve(&provider, std::path::Path::new(&skill.dir))?
+            .map(|domain| domain.name().to_string());
         refuse_writable_panels(&provider, std::path::Path::new(&skill.dir))?;
 
         let (conversation, done_when) = match self.user {
@@ -562,6 +566,7 @@ impl Config {
 
         Ok(Plan {
             provider,
+            domain,
             settings,
             conversation,
             evals,
@@ -1101,6 +1106,19 @@ pub struct Eval {
 pub struct Plan {
     /// The provider backend to build.
     pub provider: ProviderSpec,
+    /// The oneharness confidentiality domain every side of the conversation
+    /// resolves to, or `None` for an unsealed one — read through oneharness's
+    /// own config loading from the worker side's config and every judge side's
+    /// ([`Config::into_plan`] refuses a plan whose sides differ).
+    ///
+    /// A run resolves it again from the directory it actually runs in, because
+    /// an embedder may move the worktree after the plan is built, and that
+    /// resolution is the one the run is held to: a conversation the files seal
+    /// runs sealed whatever this says, and a `Some` here that the run's own
+    /// resolution contradicts is refused rather than run in another domain.
+    /// Sealed, everything the run hands back is the conversation's outward
+    /// shape (`docs/sealed.md`).
+    pub domain: Option<String>,
     /// Engine settings (session name, turn cap).
     pub settings: Settings,
     /// The conversation to drive.
@@ -1137,6 +1155,7 @@ impl std::fmt::Debug for Plan {
         // reader of a plan's `Debug` output actually needs.
         f.debug_struct("Plan")
             .field("provider", &self.provider)
+            .field("domain", &self.domain)
             .field("settings", &self.settings)
             .field("conversation", &self.conversation)
             .field("evals", &self.evals)

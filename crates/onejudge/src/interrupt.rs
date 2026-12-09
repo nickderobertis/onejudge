@@ -83,6 +83,10 @@ pub(crate) struct Watch<'a> {
     inbox: &'a NoteInbox,
     party: Party,
     socket: PathBuf,
+    /// Set when the conversation is sealed: the socket is then inside the live
+    /// area, dialled as a sealed one, and the frames exchanged stay in the
+    /// domain.
+    seal: Option<&'a crate::sealed::SideSeal>,
     framing: Framing<'a>,
     state: Mutex<State>,
     changed: Condvar,
@@ -102,13 +106,20 @@ impl<'a> Watch<'a> {
         party: Party,
         address: &ControlAddress,
         framing: Framing<'a>,
+        seal: Option<&'a crate::sealed::SideSeal>,
     ) -> Option<Self> {
-        let socket =
-            socket_path(std::path::Path::new(&address.session_dir), &address.session).ok()?;
+        let dir = std::path::Path::new(&address.session_dir);
+        let socket = match seal {
+            // Never refused for its length: a sealed socket stays under its
+            // domain's root however deep that is, and is dialled through an alias.
+            Some(_) => oneharness_core::domain::control::sealed_socket_path(dir, &address.session),
+            None => socket_path(dir, &address.session).ok()?,
+        };
         Some(Self {
             inbox,
             party,
             socket,
+            seal,
             framing,
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
@@ -164,6 +175,30 @@ impl<'a> Watch<'a> {
         addressed && note.delivery == Delivery::Interrupt
     }
 
+    /// Deliver `request` to the turn's socket, and say whether oneharness
+    /// confirmed the redirect.
+    ///
+    /// A refusal's words name the socket it could not reach — a path inside the
+    /// live area of a sealed conversation — so there the frames exchanged are
+    /// kept in the domain and only the answer leaves this function.
+    fn send(&self, request: &ControlRequest) -> bool {
+        let Some(seal) = self.seal else {
+            return oneharness_core::io::control::send(&self.socket, request).is_redirected();
+        };
+        let mut frame = None;
+        let response =
+            oneharness_core::io::control::send_sealed_observed(&self.socket, request, |raw| {
+                frame = Some(raw.to_string())
+            });
+        let party = match self.party {
+            Party::Worker => "worker",
+            Party::Supervisor => "supervisor",
+        };
+        seal.vault()
+            .interrupt(party, request, &format!("{response:?}"), frame.as_deref());
+        response.is_redirected()
+    }
+
     /// The watch's whole life: run on its own thread from the turn's opening to
     /// [`Watch::end`], and hand back every redirect oneharness confirmed.
     pub(crate) fn run(&self) -> Vec<Redirect> {
@@ -194,9 +229,7 @@ impl<'a> Watch<'a> {
             let input = (self.framing)(&presented);
             let confirmed = RedirectInput::new(input.clone())
                 .map(ControlRequest::redirect)
-                .is_ok_and(|request| {
-                    oneharness_core::io::control::send(&self.socket, &request).is_redirected()
-                });
+                .is_ok_and(|request| self.send(&request));
             if !confirmed {
                 // Never in front of the party, so never in a later redirect's
                 // framing either.

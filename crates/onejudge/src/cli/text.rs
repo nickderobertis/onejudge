@@ -253,7 +253,16 @@ impl Finished {
 /// the status, completion check, usage, evals and assessment.
 pub(crate) fn closing(finished: &Finished) -> String {
     let report = &finished.report;
-    let turns = report.transcript.assistant_turns();
+    // A sealed report's transcript is empty by design; its worker turns are
+    // counted where they are still told, in the telemetry's attribution.
+    let turns = match (&report.domain, &report.telemetry) {
+        (Some(_), Some(telemetry)) => telemetry
+            .attribution
+            .iter()
+            .filter(|turn| turn.role == crate::TelemetryRole::Agent)
+            .count(),
+        _ => report.transcript.assistant_turns(),
+    };
     let outcome = if finished.completed {
         "completed"
     } else {
@@ -283,6 +292,13 @@ pub(crate) fn closing(finished: &Finished) -> String {
             } else {
                 "not satisfied"
             }
+        ));
+    }
+    if let (Some(domain), Some(sealed)) = (&report.domain, &report.sealed_report) {
+        out.push_str(&format!(
+            "Sealed: domain {} — full report {}\n",
+            printable(domain),
+            printable(&sealed.to_string())
         ));
     }
     out.push_str(&format!("Usage: {}\n", render_usage(report.usage.as_ref())));
@@ -461,6 +477,8 @@ mod tests {
             duration_ms: None,
             status: None,
             timing_source: None,
+            category: None,
+            chars: None,
         };
         let action = serde_json::json!({ "type": "action", "turn": 1, "event": event });
         assert_eq!(view.render(&seen(action)), render_event(&event));

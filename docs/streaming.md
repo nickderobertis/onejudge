@@ -102,7 +102,7 @@ watch it live — the grammar is `(event | judge_tool)* result EOF`:
 $ onejudge run onejudge.yaml --format json --stream
 {"type":"event","turn":1,"event":{"kind":"tool_call","name":"bash","input":{"command":"git commit -m fix"},"index":0}}
 {"type":"judge_tool","turn":1,"judge":"reviewer","event":{"kind":"tool_call","name":"Bash","input":{"command":"cargo test"},"index":0}}
-{"type":"result","report":{"schema_version":15,…}}
+{"type":"result","report":{"schema_version":16,…}}
 ```
 
 A `judge_tool` line is `Observation::JudgeTool` serialized: the turn the

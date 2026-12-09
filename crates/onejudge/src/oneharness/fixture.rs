@@ -58,6 +58,9 @@ pub(crate) fn result(harness_id: &str, text: &str) -> RunResult {
         overlay_env: std::collections::BTreeMap::new(),
         overlay_timings: None,
         skills: Vec::new(),
+        skills_invoked: None,
+        domain: None,
+        text_chars: None,
     }
     // oneharness derives the published work reading from the finished envelope,
     // and every one of its own constructors ends here — so the fixture does too,
@@ -102,6 +105,8 @@ pub(crate) fn event(index: usize, name: &str, command: &str) -> ActionEvent {
         duration_ms: None,
         status: None,
         timing_source: None,
+        category: None,
+        chars: None,
     }
 }
 
@@ -204,6 +209,8 @@ pub(crate) fn record(harness_id: &str) -> HistoryRecord {
         work: None,
         error: None,
         skills: Vec::new(),
+        domain: None,
+        text_chars: None,
     }
 }
 

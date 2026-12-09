@@ -1209,6 +1209,8 @@ fn tool_event(index: usize, command: &str) -> ActionEvent {
         duration_ms: None,
         status: None,
         timing_source: None,
+        category: None,
+        chars: None,
     }
 }
 

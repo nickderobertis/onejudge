@@ -243,6 +243,8 @@ pub(crate) fn action_event(event: &ToolEvent) -> ActionEvent {
         duration_ms: None,
         status: None,
         timing_source: None,
+        category: None,
+        chars: None,
     }
 }
 
@@ -361,6 +363,11 @@ pub(crate) fn classify(kind: FailureKind) -> ProviderErrorKind {
         // start, so neither `Spawn` nor a capacity kind fits: `Other`, with the
         // `unsupported_input` token reaching the attribution verbatim.
         FailureKind::UnsupportedInput => ProviderErrorKind::Other,
+        // The credential a sealed run was about to use does not satisfy its
+        // domain's billing policy, so the prompt never left. The credential is
+        // present and valid, which is why this is not `Auth`: the token `billing`
+        // reaches the attribution verbatim.
+        FailureKind::Billing => ProviderErrorKind::Other,
     }
 }
 

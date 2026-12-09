@@ -29,6 +29,10 @@ description = "A simulated interaction and evaluation loop over oneharness: driv
 # oneharness's own engine crate. onejudge depends on it for the **wire contract**
 # of the boundary it drives — `RunReport` / `RunResult` / `FailureKind` /
 # `RunStreamEnvelope` — instead of re-declaring shadow serde structs that drift.
+# 0.38.0 carries confidentiality domains: a config `domain`, `Domain`, `LiveArea`,
+# `DomainStore`, `SealedRef` and `domain::shape`, which a sealed conversation is
+# built on, and moved the report schema to `0.19` (the CLI floor in `cli/mod.rs`
+# follows it).
 # 0.37.0 carries required skills — `skills::locate`, `RunRequest.required_skills`
 # and each result's `skills` delivery record — and moved the report schema to
 # `0.17` (the CLI floor in `cli/mod.rs` follows it).
@@ -66,7 +70,7 @@ description = "A simulated interaction and evaluation loop over oneharness: driv
 # lock cannot resolve it).
 # The spawned CLI floor is gated separately, on the report schema, in
 # `cli/mod.rs`. A published registry version, never a git rev.
-oneharness-core = "0.37.0"
+oneharness-core = "0.38.0"
 # The message bus core, and nothing of any product's vocabulary: what it supplies
 # is generic — the `Sender`/`Inbox` channel notes ride, and the registry the
 # command-provider frames are registered in. A published registry version, never

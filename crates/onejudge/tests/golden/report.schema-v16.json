@@ -37,6 +37,13 @@
         "null"
       ]
     },
+    "domain": {
+      "description": "The oneharness confidentiality domain the conversation was sealed in.\nAbsent for an unsealed conversation, whose report is everything below\nas it always was. Present, this report is the conversation's **outward\nshape**: classification and activity only — an empty `transcript`, empty\nreasons and criteria, `completion_reason` and `settled_reason` as fixed\nclassifications, no `assessment`, no path — and the full report is the\none [`sealed_report`](Self::sealed_report) names. See `docs/sealed.md`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "judge_decisions": {
       "description": "What each judge of a panel decided on each supervisor turn, one entry per\nturn that consulted the supervisor, in turn order. Omitted when empty — a\nrun judged by a bare provider rather than a [`JudgePanel`](crate::JudgePanel)\nrecords no per-judge decision, and nothing is synthesized for it.",
       "type": "array",
@@ -63,6 +70,14 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "sealed_report": {
+      "description": "The reference (`<domain>:<kind>/<id>`) of the conversation's full\nreport in its domain's store, every child's captured stdout and stderr\nincluded. Present exactly when [`domain`](Self::domain) is; read it with\nthe domain's key through oneharness's `DomainStore::get`.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-z0-9-]+:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?![\\s\\S])"
     },
     "settled_reason": {
       "description": "Why the run ended *without* a completion decision, when it ended because the\nsupervisor judged the work incomplete and then named no next instruction —\neven asked again.\n\nAbsent on every other run, so its presence is the one signal that separates\n\"the worker could not do it\" from \"the supervisor had nothing to say\". The\ntranscript, verdicts, and usage beside it are the work the run really did:\nthis settles a run, it does not fail one.",
@@ -168,7 +183,7 @@
           "format": "int32"
         },
         "failure_kind": {
-          "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`), when it\nclassified one.",
+          "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`, `billing`), when it\nclassified one.",
           "type": [
             "string",
             "null"
