@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.27.0...onejudge-v0.28.0) - 2026-12-09
+
+### Added
+
+- *(sealed)* [**breaking**] refuse mixed-domain conversations and keep a sealed conversation's content in its domain ([#291](https://github.com/nickderobertis/onejudge/pull/291))
+
 ## [0.27.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.26.0...onejudge-v0.27.0) - 2026-12-08
 
 ### Added
