@@ -91,6 +91,19 @@ pub enum SealError {
         /// The domain whose live area the process holds.
         held: String,
     },
+    /// The conversation's worktree is not inside the live area it would run
+    /// in. oneharness refuses a sealed turn whose working directory is outside
+    /// its live area — the area is the turn's one writable directory — so the
+    /// opener places the worktree inside the area it hands down; onejudge never
+    /// copies or moves one.
+    #[error(
+        "sealed conversation cannot run in domain `{domain}`: its worktree is outside the live \
+         area it would run in; run it from a worktree inside the area its opener holds"
+    )]
+    WorktreeOutsideLiveArea {
+        /// The domain the conversation resolved to.
+        domain: String,
+    },
     /// The domain could not be used: undeclared, unreadable, or its key is
     /// unavailable.
     #[error("sealed conversation cannot use domain `{domain}`: {kind}")]
@@ -283,6 +296,13 @@ impl Scope {
         &self.live
     }
 
+    /// Whether `dir` lies inside the live area, compared as oneharness compares
+    /// a sealed run's working directory with its area: absolute, with links and
+    /// platform aliases followed.
+    pub(crate) fn holds(&self, dir: &std::path::Path) -> bool {
+        resolved(dir).starts_with(resolved(self.live.path()))
+    }
+
     /// Leave the area; the last conversation out of an area onejudge opened
     /// restores the environment and removes it.
     pub(crate) fn release(&mut self, domain: &str) -> Result<(), SealError> {
@@ -321,6 +341,36 @@ impl Drop for Scope {
         // early return never strands the environment.
         let _ = self.release("");
     }
+}
+
+/// `path` made absolute with its existing prefix canonicalized, spelled the way
+/// oneharness spells a domain's paths (no Windows verbatim prefix), so a
+/// worktree and a live area compare one way however either was written.
+fn resolved(path: &std::path::Path) -> std::path::PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut pending = Vec::new();
+    let mut existing = absolute.as_path();
+    let canonical = loop {
+        if let Ok(canonical) = std::fs::canonicalize(existing) {
+            break canonical;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                pending.push(name);
+                existing = parent;
+            }
+            _ => return absolute,
+        }
+    };
+    let mut resolved = match canonical
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+    {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => std::path::PathBuf::from(rest),
+        _ => canonical,
+    };
+    resolved.extend(pending.into_iter().rev());
+    resolved
 }
 
 /// A name no other conversation of this host uses, in the grammar a sealed
@@ -967,6 +1017,7 @@ mod tests {
             "OtherDomainHeld",
             "BesideSealed",
             "BesideUnsealed",
+            "WorktreeOutsideLiveArea",
             "SealError::Domain",
         ] {
             written.push(format!("`{name}`"));

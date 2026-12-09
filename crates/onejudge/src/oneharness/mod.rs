@@ -17,7 +17,7 @@
 //! onejudge's history default layered beneath it. Scaffold both with `onejudge
 //! init` (which shells out to `oneharness init`).
 //!
-//! It targets **oneharness v0.35.0+**, the first release writing the report
+//! It targets **oneharness v0.37.0+**, the first release writing the report
 //! schema the linked core parses and accepting `run --require-skill`. Its `run-started` stream line announces
 //! each candidate's history before its events. Older streams remain readable,
 //! but emit no history opening. The CLI also accepts the repeated `run --config`

@@ -183,7 +183,7 @@
           "format": "int32"
         },
         "failure_kind": {
-          "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`, `billing`), when it\nclassified one.",
+          "description": "oneharness's normalized failure reason (`auth`, `rate_limit`,\n`server_overloaded`, `model_not_found`, `quota`, `tool_deferred`,\n`session_not_found`, `untrusted_directory`, `input_too_large`,\n`model_mismatch`, `app_server_lost`, `unsupported_input`, `billing`,\n`sandbox`), when it classified one.",
           "type": [
             "string",
             "null"
