@@ -368,6 +368,12 @@ pub(crate) fn classify(kind: FailureKind) -> ProviderErrorKind {
         // present and valid, which is why this is not `Auth`: the token `billing`
         // reaches the attribution verbatim.
         FailureKind::Billing => ProviderErrorKind::Other,
+        // A sealed turn's harness could not run inside its built-in sandbox, so
+        // the prompt never reached the model. The harness itself started, which
+        // is why this is not `Spawn`, and like `billing` it never falls through
+        // to a later candidate: the token `sandbox` reaches the attribution
+        // verbatim.
+        FailureKind::Sandbox => ProviderErrorKind::Other,
     }
 }
 
@@ -944,6 +950,7 @@ mod tests {
             (FailureKind::AppServerLost, ProviderErrorKind::Other),
             (FailureKind::UnsupportedInput, ProviderErrorKind::Other),
             (FailureKind::Billing, ProviderErrorKind::Other),
+            (FailureKind::Sandbox, ProviderErrorKind::Other),
         ] {
             assert_eq!(classify(kind), expected);
             // The token onejudge surfaces is oneharness's own wire spelling.

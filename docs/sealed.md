@@ -73,9 +73,30 @@ oneharness hands a caller inside the domain the turn's content.
 A sealed conversation runs both sides in **one live area**: the one it inherits
 from its opener (`Domain::inherited_live`), else one onejudge opens
 (`Domain::open_live`) and closes when the conversation ends. An inherited area
-is used as it stands and never closed. Every side onejudge starts gets that
-area's `LiveArea::child_env()`; onejudge never names the variable the area
-travels in.
+is used as it stands and never closed.
+
+**The worktree must be inside that area.** The area is a sealed turn's one
+writable directory, and oneharness refuses every sealed turn whose working
+directory is outside it. So before any turn, onejudge refuses a conversation
+whose worktree (the directory its sides run in) does not lie inside the area,
+exit 2, with any area it opened removed:
+
+```text
+sealed conversation cannot run in domain `acme`: its worktree is outside the live area it would run in; run it from a worktree inside the area its opener holds
+```
+
+The library returns `CliError::Seal` carrying `SealError`'s
+`WorktreeOutsideLiveArea`, which names the domain. onejudge never copies or
+moves a worktree. An area onejudge opens has a fresh name, so no existing
+worktree is inside it. In practice a sealed conversation therefore **inherits**
+its area: the opener (an engine, or `oneharness domain exec`) places the
+worktree under the area's `work_dir` and hands onejudge `LiveArea::child_env()`.
+The stateless judge-side calls that name no worktree (`judge`, `assess`, the
+legacy `user` turn) run in onejudge's own working directory, so an embedder that
+makes them runs inside the area too.
+
+Every side onejudge starts gets that area's `LiveArea::child_env()`; onejudge
+never names the variable the area travels in.
 
 Each side's chain is already its cleared twins, which oneharness resolves from
 the domain alone, so onejudge adds no billing or identity rule of its own.
@@ -109,6 +130,11 @@ typed `SealError` rather than a silent crossing:
   (`BesideSealed`), and a sealed one is refused while an unsealed one is
   running (`BesideUnsealed`) — every turn started in the process reads that
   environment.
+
+An area onejudge opens holds no worktree, so a conversation that opens one is
+refused before its first turn (above) and the area is exported only for that
+moment. Conversations that inherit one area share it the same way and leave it
+open.
 
 An embedder that runs sealed and other conversations at once runs **one process
 per sealed conversation**, handing each its area through

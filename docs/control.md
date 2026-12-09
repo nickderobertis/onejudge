@@ -9,8 +9,8 @@ already finished the wrong work.
 oneharness 0.6.14 provides the lever: `oneharness run --control` opens a unix
 socket for the run's lifetime, and a **separate** `oneharness interrupt` process
 aborts the in-flight turn and delivers a replacement message in one operation.
-onejudge's advertised CLI floor is **0.35.0+** — the first release writing
-report schema `0.19`, the one the pinned `oneharness-core` parses, and the
+onejudge's advertised CLI floor is **0.37.0+** — the first release writing
+report schema `0.20`, the one the pinned `oneharness-core` parses, and the
 first accepting `run --require-skill`. It also
 carries `run-started` history openings and accepts repeated `run --config`
 (onejudge layers its defaults under the side's own config). The two crates version

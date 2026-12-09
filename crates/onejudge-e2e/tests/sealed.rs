@@ -42,6 +42,18 @@ fn canary(what: &str) -> String {
 /// the logs the doubles write.
 struct Sandbox {
     root: PathBuf,
+    /// The opener's live area this journey's worktree is placed in, handed to
+    /// every onejudge it runs: a sealed turn runs only inside its live area.
+    inside: std::cell::RefCell<Option<LiveArea>>,
+}
+
+impl Drop for Sandbox {
+    /// Remove the domains' roots, which live outside the journey's directory.
+    fn drop(&mut self) {
+        for domain in [DOMAIN, OTHER] {
+            let _ = std::fs::remove_dir_all(self.domain_root(domain));
+        }
+    }
 }
 
 impl Sandbox {
@@ -61,7 +73,10 @@ impl Sandbox {
         let root = support::scratch_path(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("worktree")).unwrap();
-        let sandbox = Self { root };
+        let sandbox = Self {
+            root,
+            inside: std::cell::RefCell::default(),
+        };
         for (key, value) in sandbox.env() {
             std::env::set_var(key, value);
         }
@@ -78,8 +93,55 @@ impl Sandbox {
         ]
     }
 
+    /// Where the conversation runs: inside the opener's area once the journey
+    /// has one, the way an engine places a sealed node's worktree under the
+    /// area's `work_dir`; beside the domains' roots before that.
     fn worktree(&self) -> PathBuf {
-        self.root.join("worktree")
+        match &*self.inside.borrow() {
+            Some(live) => live.work_dir().join("worktree"),
+            None => self.root.join("worktree"),
+        }
+    }
+
+    /// Open an area of `domain` as its opener would, place the worktree inside
+    /// it, and hand it down — to every onejudge this journey runs, and to this
+    /// process for the library seam. The area is the opener's: closed by
+    /// [`leave`](Self::leave), never by onejudge.
+    fn opener(&self, domain: &Domain) -> LiveArea {
+        self.inherit(domain.open_live("opener").expect("the opener's area"))
+    }
+
+    /// Place the worktree inside `live` and hand `live` down, as [`opener`](Self::opener).
+    fn inherit(&self, live: LiveArea) -> LiveArea {
+        assert!(
+            self.inside.borrow().is_none(),
+            "one opener's area at a time"
+        );
+        *self.inside.borrow_mut() = Some(live.clone());
+        std::fs::create_dir_all(self.worktree()).unwrap();
+        for (key, value) in live.child_env() {
+            std::env::set_var(key, value);
+        }
+        live
+    }
+
+    /// Stop handing the opener's area down and close it, as an opener does
+    /// once the conversation it ran is over.
+    fn leave(&self) {
+        let live = self.inside.borrow_mut().take().expect("an opener's area");
+        for (key, _) in live.child_env() {
+            std::env::remove_var(key);
+        }
+        live.close().unwrap();
+    }
+
+    /// The environment an opener hands its child: its area's, when it has one.
+    fn handed(&self) -> Vec<(String, String)> {
+        self.inside
+            .borrow()
+            .as_ref()
+            .map(LiveArea::child_env)
+            .unwrap_or_default()
     }
 
     fn watch(&self) -> PathBuf {
@@ -95,8 +157,15 @@ impl Sandbox {
         self.root.join("prompts.jsonl")
     }
 
+    /// `domain`'s root: short, under `/tmp`, because a sealed Claude Code turn
+    /// binds its sandbox's sockets under the live area, and oneharness refuses
+    /// a root that would put one past the platform's unix-socket limit (47
+    /// bytes on Linux). Named for this journey, so no two journeys share one.
     fn domain_root(&self, domain: &str) -> PathBuf {
-        self.root.join(format!("{CANARY}-root-{domain}"))
+        use std::hash::{Hash, Hasher};
+        let mut journey = std::collections::hash_map::DefaultHasher::new();
+        self.root.hash(&mut journey);
+        PathBuf::from("/tmp").join(format!("{CANARY}-{:08x}-{domain}", journey.finish() as u32))
     }
 
     /// One oneharness config file running the fake harness as a cleared variant.
@@ -272,6 +341,7 @@ esac
             }
         }
         command.envs(self.env());
+        command.envs(self.handed());
         command.envs(extra.iter().map(|(name, value)| (name, value)));
         command
     }
@@ -401,10 +471,27 @@ fn assert_kept(full: &str, planted: &[String]) {
     }
 }
 
-/// The live areas left under `domain`'s root.
+/// The live areas left under `domain`'s root, besides the opener's own.
 fn live_areas(sandbox: &Sandbox, domain: &str) -> Vec<PathBuf> {
-    std::fs::read_dir(sandbox.domain_root(domain).join("live"))
-        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+    // oneharness resolves a domain's root before opening an area in it, so the
+    // opener's area is spelled as the filesystem resolves it (`/private/tmp` on
+    // macOS) while `domain_root` is spelled `/tmp`: compare both resolved.
+    let opener = sandbox
+        .inside
+        .borrow()
+        .as_ref()
+        .map(|live| std::fs::canonicalize(live.path()).expect("the opener's area exists"));
+    let Ok(live) = std::fs::canonicalize(sandbox.domain_root(domain).join("live")) else {
+        return Vec::new();
+    };
+    std::fs::read_dir(live)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| Some(path) != opener.as_ref())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -536,7 +623,7 @@ fn marking(sandbox: &Sandbox, name: &str, exec: &str) -> (PathBuf, PathBuf) {
 #[test]
 fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_starts() {
     let sandbox = Sandbox::new("sealed-refuses");
-    sandbox.init_domain(DOMAIN);
+    let domain = sandbox.init_domain(DOMAIN);
     // Sealed by naming the domain, and declared without naming it — the plan a
     // conversation sealed through `ONEHARNESS_DOMAIN` runs under.
     let named = sandbox.harness_config("named.toml", Some(DOMAIN), &[DOMAIN], &passing("llm"));
@@ -635,7 +722,9 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
         );
     }
 
-    // The same sealed plan with a command judge in the refused side's place runs.
+    // The same sealed plan with a command judge in the refused side's place runs,
+    // inside the area its opener placed the worktree in.
+    sandbox.opener(&domain);
     let scan = sandbox.command_judge("scan", "complete");
     let allowed = format!(
         "task: \"work [[reply:done]]\"\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
@@ -646,6 +735,7 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
     let output = sandbox.onejudge(&["run", &sandbox.config(&allowed), "--format", "json"], &[]);
     assert_eq!(output.status.code(), Some(0), "{}", streams(&output));
     assert!(judge_started.exists(), "the command judge never ran");
+    sandbox.leave();
 
     // And an unsealed plan runs each refused kind as it always did.
     let open = sandbox.harness_config("open.toml", None, &[], &passing("llm"));
@@ -815,6 +905,7 @@ fn assert_no_path(value: &serde_json::Value, whole: &serde_json::Value) {
 fn a_completed_sealed_conversation_hands_back_only_its_shape_on_every_surface() {
     let sandbox = Sandbox::new("sealed-completes");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let mut judge_env = passing("judge");
     judge_env.push((
@@ -1173,6 +1264,7 @@ fn assert_classified_failure(output: &Output, classification: &str) -> serde_jso
 fn a_sealed_conversation_whose_harness_side_fails_names_the_side_and_its_exit_only() {
     let sandbox = Sandbox::new("sealed-harness-fails");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
     let (task, mut planted) = worker_task(&format!(" [[die:3:{}]]", canary("failure-words")));
@@ -1236,6 +1328,7 @@ fn a_sealed_side_whose_credential_the_domain_refuses_fails_classified_as_billing
     // (the journey below) does fall through.
     let sandbox = Sandbox::new("sealed-billing-refused");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let starts = sandbox.root.join("starts.jsonl");
     let started = |identity: &str| {
         vec![
@@ -1337,6 +1430,7 @@ fn a_sealed_side_whose_credential_the_domain_refuses_fails_classified_as_billing
 fn a_sealed_chain_that_falls_back_to_its_next_twin_says_only_that_it_did() {
     let sandbox = Sandbox::new("sealed-fallback");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     // The first cleared twin refuses for quota, in its own words; the second
     // serves the turn.
     let refusing = [("ONEJUDGE_FAKE_HARNESS_QUOTA", "1".to_string())];
@@ -1407,6 +1501,7 @@ fn scan_says(what: &str) -> String {
 fn a_command_judges_answer_reaches_the_sealed_worker_and_nothing_else_does() {
     let sandbox = Sandbox::new("sealed-scan-continues");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let scan = sandbox.command_judge("scan", "continue-once");
     let (task, mut planted) = worker_task("");
@@ -1460,6 +1555,7 @@ fn a_command_judges_answer_reaches_the_sealed_worker_and_nothing_else_does() {
 fn a_command_judge_that_exits_after_printing_fails_the_run_by_its_label_and_exit() {
     let sandbox = Sandbox::new("sealed-scan-exits");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let scan = sandbox.command_judge("scan", "exit");
     let (task, mut planted) = worker_task("");
@@ -1508,6 +1604,7 @@ fn a_command_judge_that_exits_after_printing_fails_the_run_by_its_label_and_exit
 fn a_sealed_conversations_termination_reasons_leave_only_as_fixed_classifications() {
     let sandbox = Sandbox::new("sealed-terminations");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let (task, _) = worker_task("");
 
@@ -1673,6 +1770,7 @@ fn kept_interrupts(full: &str) -> Vec<serde_json::Value> {
 fn an_interrupt_delivered_into_a_sealed_turn_leaves_nothing_of_the_turn_or_the_note() {
     let sandbox = Sandbox::new("sealed-interrupt-delivered");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let (embedded, answer, mut planted) = noted(
         &sandbox,
         |held| format!("[[worker-dwell:{HOLD_MS}:{}]]", held.display()),
@@ -1736,6 +1834,7 @@ fn an_interrupt_delivered_into_a_sealed_turn_leaves_nothing_of_the_turn_or_the_n
 fn an_interrupt_a_sealed_turn_refuses_leaves_nothing_of_the_refusal() {
     let sandbox = Sandbox::new("sealed-interrupt-refused");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     // The turn has answered and the run is still alive, its socket listening:
     // the redirect reaches oneharness and is refused, and the note waits.
     let (embedded, answer, planted) = noted(
@@ -1872,15 +1971,12 @@ fn a_sealed_conversation_uses_the_live_area_it_inherits_and_leaves_it_in_place()
     let domain = sandbox.init_domain(DOMAIN);
     let (_, area) = live_variables(&domain);
     let yaml = recording_panel(&sandbox, &domain, true, "complete");
-    // The opener's own area, handed down the only way one is.
-    let opened: LiveArea = domain.open_live("opener").expect("the opener's area");
-    let handed: Vec<(String, String)> = opened.child_env();
+    // The opener's own area, holding the worktree, handed down the only way one
+    // is.
+    let opened: LiveArea = sandbox.opener(&domain);
     let here = opened.path().display().to_string();
 
-    let output = sandbox.onejudge(
-        &["run", &sandbox.config(&yaml), "--format", "json"],
-        &handed,
-    );
+    let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
     assert_eq!(output.status.code(), Some(0), "{}", streams(&output));
     assert_clean("stdout and stderr", &streams(&output));
 
@@ -1897,63 +1993,76 @@ fn a_sealed_conversation_uses_the_live_area_it_inherits_and_leaves_it_in_place()
     );
     // And it is still there, with nothing opened beside it.
     assert!(opened.path().is_dir(), "the inherited area was removed");
-    assert_eq!(live_areas(&sandbox, DOMAIN), [opened.path().to_path_buf()]);
-    opened.close().unwrap();
+    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+    sandbox.leave();
 }
 
 #[test]
-fn a_sealed_conversation_with_no_live_area_opens_one_for_both_sides_and_removes_it() {
-    let sandbox = Sandbox::new("sealed-live-own");
+fn a_sealed_conversation_whose_worktree_is_outside_its_live_area_is_refused_before_any_turn() {
+    let sandbox = Sandbox::new("sealed-live-outside");
     let domain = sandbox.init_domain(DOMAIN);
-    let (_, area) = live_variables(&domain);
+    let (domain_variable, area) = live_variables(&domain);
     let yaml = recording_panel(&sandbox, &domain, true, "complete");
-
-    let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
-    assert_eq!(output.status.code(), Some(0), "{}", streams(&output));
-
-    // One area, under the domain's `live/`, for every side of the conversation.
-    let mut used: Vec<String> = harness_areas(&sandbox, &area)
-        .into_iter()
-        .map(|(side, ran_in)| ran_in.unwrap_or_else(|| panic!("the {side} side ran in no area")))
-        .collect();
-    used.push(recorded_env(&sandbox, "scan", &area).expect("the command judge ran in no area"));
-    assert!(used.len() >= 3, "{used:?}");
-    let live = sandbox.domain_root(DOMAIN).join("live");
-    assert_eq!(
-        Path::new(&used[0]).parent(),
-        Some(live.as_path()),
-        "{used:?}"
+    let refusal = format!(
+        "onejudge: sealed conversation cannot run in domain `{DOMAIN}`: its worktree is outside \
+         the live area it would run in; run it from a worktree inside the area its opener holds"
     );
-    assert!(used.iter().all(|ran_in| ran_in == &used[0]), "{used:?}");
-    // Removed when the conversation ended.
-    assert!(
-        !Path::new(&used[0]).exists(),
-        "the area outlived the conversation"
-    );
-    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+    let started = sandbox.root.join("scan.started");
+    let none_ran = |case: &str| {
+        assert!(
+            sandbox.prompts().is_empty(),
+            "{case}: a harness was started"
+        );
+        assert!(!started.exists(), "{case}: the command judge was started");
+        assert!(
+            live_areas(&sandbox, DOMAIN).is_empty(),
+            "{case}: an area was left"
+        );
+    };
 
-    // The same through the library seam, which leaves this process as it was.
-    std::fs::remove_file(sandbox.prompt_log()).unwrap();
-    let embedded = embed(sandbox.plan(&yaml).unwrap());
-    assert!(embedded.result.is_ok());
-    let again = harness_areas(&sandbox, &area);
-    let opened = again[0].1.clone().expect("the worker ran in an area");
-    assert_ne!(opened, used[0], "each conversation opens its own");
-    assert!(again
-        .iter()
-        .all(|(_, ran_in)| ran_in.as_deref() == Some(opened.as_str())));
-    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+    // No area handed down: the one onejudge opens is fresh, so no worktree is
+    // inside it, and oneharness would refuse every turn run outside it.
+    let output = sandbox.onejudge(&["run", &sandbox.config(&yaml)], &[]);
+    assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), refusal);
+    assert_clean("stdout and stderr", &streams(&output));
+    none_ran("no area handed down");
+
+    // The library seam: the typed refusal, and this process's environment left
+    // as it was.
+    match embed(sandbox.plan(&yaml).unwrap()).result {
+        Err(RunFailure {
+            error: CliError::Seal(onejudge::SealError::WorktreeOutsideLiveArea { domain }),
+            ..
+        }) => assert_eq!(domain, DOMAIN),
+        other => panic!(
+            "a sealed conversation ran outside its area: {:?}",
+            other.map(|summary| summary.completed)
+        ),
+    }
+    none_ran("the library seam");
     assert!(
         std::env::var_os(&area).is_none(),
         "the area was left exported"
     );
-    assert!(std::env::var_os("ONEHARNESS_DOMAIN").is_none());
+    assert!(std::env::var_os(&domain_variable).is_none());
+
+    // An area handed down that the worktree is not inside: refused the same
+    // way, and the opener's area left as it was handed.
+    let elsewhere = domain.open_live("elsewhere").expect("the opener's area");
+    let output = sandbox.onejudge(&["run", &sandbox.config(&yaml)], &elsewhere.child_env());
+    assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), refusal);
+    assert!(elsewhere.path().is_dir(), "the inherited area was removed");
+    elsewhere.close().unwrap();
+    none_ran("an area the worktree is outside");
 }
 
 #[test]
 fn a_command_judge_of_a_sealed_panel_judges_inside_the_domain() {
     let sandbox = Sandbox::new("sealed-panel");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let (domain_variable, area) = live_variables(&domain);
 
     // `completion:false` hands the worker its message verbatim, the run goes
@@ -2046,6 +2155,7 @@ fn a_command_judge_of_a_sealed_panel_judges_inside_the_domain() {
     // Unsealed, the same panel with the same command judge behaves as before:
     // its message reaches the worker, its report keeps its words, and a failure
     // quotes the script's own stderr.
+    sandbox.leave();
     std::fs::remove_file(sandbox.prompt_log()).unwrap();
     let yaml = recording_panel(&sandbox, &domain, false, "continue-once");
     let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
@@ -2080,6 +2190,7 @@ fn a_command_judge_of_a_sealed_panel_judges_inside_the_domain() {
 fn a_sealed_judge_whose_answer_never_parses_settles_the_run_without_quoting_it() {
     let sandbox = Sandbox::new("sealed-unparseable");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let prose = canary("unparseable answer in no shape");
     let judge = sandbox.harness_config(
@@ -2122,7 +2233,8 @@ fn a_sealed_judge_whose_answer_never_parses_settles_the_run_without_quoting_it()
 #[test]
 fn a_note_sent_after_a_sealed_conversation_completed_is_refused_without_its_reason() {
     let sandbox = Sandbox::new("sealed-note-late");
-    sandbox.init_domain(DOMAIN);
+    let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
     let (task, _) = worker_task("");
@@ -2153,7 +2265,7 @@ fn a_note_sent_after_a_sealed_conversation_completed_is_refused_without_its_reas
 #[test]
 fn a_sealed_plan_is_refused_before_any_turn_when_its_domain_cannot_hold_it() {
     let sandbox = Sandbox::new("sealed-unusable");
-    sandbox.init_domain(DOMAIN);
+    let domain = sandbox.init_domain(DOMAIN);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
     let (task, _) = worker_task("");
@@ -2240,12 +2352,14 @@ fn a_sealed_plan_is_refused_before_any_turn_when_its_domain_cannot_hold_it() {
     none_ran("a contradicted plan");
 
     // A plan that names none is still sealed by what its sides resolve to.
+    sandbox.opener(&domain);
     let mut plan = sandbox.plan(&yaml).unwrap();
     plan.domain = None;
     let summary = embed(plan).result.expect("the conversation runs sealed");
     assert_eq!(summary.report.domain.as_deref(), Some(DOMAIN));
     assert!(summary.report.transcript.messages.is_empty());
     std::fs::remove_file(sandbox.prompt_log()).unwrap();
+    sandbox.leave();
 
     // A domain whose key is gone: nowhere to keep the full report, so no turn.
     std::fs::remove_file(sandbox.root.join(format!("{DOMAIN}.key"))).unwrap();
@@ -2259,26 +2373,26 @@ fn a_sealed_plan_is_refused_before_any_turn_when_its_domain_cannot_hold_it() {
 }
 
 #[test]
-fn one_process_holds_one_domains_live_area_and_shares_it_between_its_conversations() {
+fn conversations_of_one_process_share_the_area_it_inherited_and_leave_it_in_place() {
     let sandbox = Sandbox::new("sealed-one-process");
     let domain = sandbox.init_domain(DOMAIN);
-    sandbox.init_domain(OTHER);
     let (_, area) = live_variables(&domain);
-    let both = [DOMAIN, OTHER];
     let logged = ("ONEJUDGE_FAKE_HARNESS_LOG_ENV", area.clone());
-    let config = |file: &str, sealed: &str, env: &[(&str, String)]| {
-        sandbox.harness_config(file, Some(sealed), &both, env)
-    };
-    let worker = config("worker.toml", DOMAIN, std::slice::from_ref(&logged));
+    let worker = sandbox.harness_config(
+        "worker.toml",
+        Some(DOMAIN),
+        &[DOMAIN],
+        std::slice::from_ref(&logged),
+    );
     let mut judging = passing("judge");
     judging.push(logged);
-    let judge = config("judge.toml", DOMAIN, &judging);
-    let elsewhere = config("elsewhere.toml", OTHER, &passing("judge"));
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &judging);
     let held = sandbox.root.join("first.held");
+    let opened = sandbox.opener(&domain);
 
-    // The first conversation holds its worker's turn open, and with it the
-    // live area this process exported for it. Controlled, because only a
-    // controlled turn's stdin stays open for the hold to watch.
+    // The first conversation holds its worker's turn open, inside the area
+    // this process inherited. Controlled, because only a controlled turn's
+    // stdin stays open for the hold to watch.
     let first = sandbox
         .plan(&format!(
             "task: {:?}\nsession: first\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
@@ -2292,47 +2406,13 @@ fn one_process_holds_one_domains_live_area_and_shares_it_between_its_conversatio
     let running =
         std::thread::spawn(move || embed(first).result.ok().map(|summary| summary.completed));
     support::await_path(&held, "the first conversation's turn never opened");
-    let opened = live_areas(&sandbox, DOMAIN);
-    assert_eq!(opened.len(), 1, "{opened:?}");
-
-    // A conversation sealed in another domain cannot run beside it here.
-    let other = sandbox
-        .plan(&split_yaml("[[reply:other]]", &elsewhere, &elsewhere, USER))
-        .unwrap();
-    match embed(other).result {
-        Err(RunFailure {
-            error: CliError::Seal(onejudge::SealError::OtherDomainHeld { held, requested }),
-            ..
-        }) => assert_eq!((held.as_str(), requested.as_str()), (DOMAIN, OTHER)),
-        other => panic!(
-            "two domains ran in one process: {:?}",
-            other.map(|s| s.completed)
-        ),
-    }
-    assert!(live_areas(&sandbox, OTHER).is_empty());
-
-    // Nor can an unsealed one: every turn started here would run in the domain.
-    let open = sandbox.harness_config("open.toml", None, &[], &passing("judge"));
-    let unsealed = sandbox
-        .plan(&split_yaml("[[reply:unsealed]]", &open, &open, USER))
-        .unwrap();
-    assert_eq!(
-        unsealed.domain, None,
-        "the exported area sealed another plan"
+    assert!(
+        live_areas(&sandbox, DOMAIN).is_empty(),
+        "an area was opened beside the inherited one"
     );
-    match embed(unsealed).result {
-        Err(RunFailure {
-            error: CliError::Seal(onejudge::SealError::BesideSealed { held }),
-            ..
-        }) => assert_eq!(held, DOMAIN),
-        other => panic!(
-            "an unsealed conversation ran in a sealed process: {:?}",
-            other.map(|s| s.completed)
-        ),
-    }
 
-    // One sealed in the same domain shares the area, and leaves it for the
-    // conversation still running in it.
+    // A second, sealed in the same domain, runs in the same area beside it and
+    // leaves it for the conversation still running there.
     let second = sandbox
         .plan(&split_yaml("[[reply:second]]", &worker, &judge, USER))
         .unwrap();
@@ -2342,21 +2422,26 @@ fn one_process_holds_one_domains_live_area_and_shares_it_between_its_conversatio
             .expect("the second conversation runs")
             .completed
     );
-    assert_eq!(
-        live_areas(&sandbox, DOMAIN),
-        opened,
-        "the shared area was closed early"
-    );
-    let here = opened[0].display().to_string();
+    assert!(opened.path().is_dir(), "the shared area was closed early");
+    let here = opened.path().display().to_string();
     for (side, ran_in) in harness_areas(&sandbox, &area) {
         assert_eq!(ran_in.as_deref(), Some(here.as_str()), "the {side} side");
     }
 
-    // The last conversation out removes it and restores the environment.
+    // The last conversation out leaves the inherited area as it found it: open,
+    // and still the one this process was handed.
     release(&held);
     assert_eq!(running.join().unwrap(), Some(true));
+    assert!(opened.path().is_dir(), "the inherited area was removed");
     assert!(live_areas(&sandbox, DOMAIN).is_empty());
-    assert!(std::env::var_os(&area).is_none());
+    assert_eq!(
+        std::env::var(&area).ok(),
+        opened
+            .child_env()
+            .into_iter()
+            .find_map(|(name, value)| (name == area).then_some(value))
+    );
+    sandbox.leave();
 }
 
 #[test]
@@ -2396,24 +2481,33 @@ fn a_sealed_conversation_does_not_export_its_area_over_a_running_unsealed_one() 
     assert!(live_areas(&sandbox, DOMAIN).is_empty());
     assert!(std::env::var_os("ONEHARNESS_DOMAIN").is_none());
 
-    // The unsealed conversation ends as it would have, and the process is free.
+    // The unsealed conversation ends as it would have, and the process is free:
+    // the sealed plan now opens its own area, and is refused there only because
+    // its worktree is not inside it — the area removed, nothing exported.
     release(&held);
     assert_eq!(running.join().unwrap(), Some(true));
     let plan = sandbox
         .plan(&split_yaml("[[reply:sealed]]", &sealed, &sealed, USER))
         .unwrap();
-    assert!(
-        embed(plan)
-            .result
-            .expect("the sealed conversation runs")
-            .completed
-    );
+    match embed(plan).result {
+        Err(RunFailure {
+            error: CliError::Seal(onejudge::SealError::WorktreeOutsideLiveArea { domain }),
+            ..
+        }) => assert_eq!(domain, DOMAIN),
+        other => panic!(
+            "a sealed conversation ran outside its area: {:?}",
+            other.map(|s| s.completed)
+        ),
+    }
+    assert!(live_areas(&sandbox, DOMAIN).is_empty());
+    assert!(std::env::var_os("ONEHARNESS_DOMAIN").is_none());
 }
 
 #[test]
 fn a_sealed_run_whose_domain_stops_holding_it_fails_without_handing_back_a_report() {
     let sandbox = Sandbox::new("sealed-store-lost");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let (task, _) = worker_task("");
     let key = sandbox.root.join(format!("{DOMAIN}.key"));
@@ -2447,6 +2541,7 @@ fn a_sealed_run_whose_domain_stops_holding_it_fails_without_handing_back_a_repor
     );
 
     // An opener's area that is no longer one: refused before any turn.
+    sandbox.leave();
     std::fs::write(&key, [7u8; 32]).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::remove_file(sandbox.prompt_log()).unwrap();
@@ -2484,6 +2579,7 @@ impl onejudge::SpawnHook for Grouping {
 fn a_sealed_plans_spawn_hook_is_offered_its_command_judge_and_no_harness() {
     let sandbox = Sandbox::new("sealed-hook");
     let domain = sandbox.init_domain(DOMAIN);
+    sandbox.opener(&domain);
     let yaml = recording_panel(&sandbox, &domain, true, "complete");
     let hook = std::sync::Arc::new(Grouping::default());
     let embedded = embed(sandbox.plan(&yaml).unwrap().with_spawn_hook(hook.clone()));
@@ -2601,7 +2697,7 @@ fn a_sealed_cli_turn_interrupted_from_outside_prints_nothing_of_it_in_any_format
     let sandbox = Sandbox::new("sealed-cli-interrupt");
     let domain = sandbox.init_domain(DOMAIN);
     for (format, flags) in FORMATS {
-        let live = domain.open_live("opener").expect("the opener's area");
+        let live = sandbox.opener(&domain);
         let (interrupted, mut planted) =
             interrupt_cli(&sandbox, &live, flags, "worker-dwell", |_| {});
         // The redirect was delivered into the live turn, and its own answer
@@ -2643,7 +2739,7 @@ fn a_sealed_cli_turn_interrupted_from_outside_prints_nothing_of_it_in_any_format
             &format!("{DOMAIN}:history/{turn}").parse().unwrap(),
         );
         assert_kept(&history, &[canary("external-redirect")]);
-        live.close().unwrap();
+        sandbox.leave();
     }
 }
 
@@ -2652,7 +2748,7 @@ fn a_sealed_cli_turn_that_refuses_an_interrupt_prints_nothing_of_it_in_any_forma
     let sandbox = Sandbox::new("sealed-cli-interrupt-refused");
     let domain = sandbox.init_domain(DOMAIN);
     for (format, flags) in FORMATS {
-        let live = domain.open_live("opener").expect("the opener's area");
+        let live = sandbox.opener(&domain);
         // The turn has answered and the run is still alive: there is no turn
         // in flight to replace, so the redirect is refused.
         let (interrupted, planted) =
@@ -2675,6 +2771,6 @@ fn a_sealed_cli_turn_that_refuses_an_interrupt_prints_nothing_of_it_in_any_forma
         let swept = swept_run(&sandbox, &domain, format, interrupted.run, 0, &[]);
         assert_sealed_shape(&swept.document, "completed", None);
         assert_kept(&swept.full, &planted);
-        live.close().unwrap();
+        sandbox.leave();
     }
 }

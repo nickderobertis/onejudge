@@ -62,11 +62,11 @@ pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 /// report changed. The linked core may be newer than the one this floor embeds
 /// so long as both write the same report schema: what ties the two is
 /// [`MIN_ONEHARNESS_REPORT_SCHEMA`], and the gate below is written against that.
-const MIN_ONEHARNESS: &str = "0.35.0";
+const MIN_ONEHARNESS: &str = "0.37.0";
 
 /// The oneharness **report schema** the [`MIN_ONEHARNESS`] CLI writes, read off
-/// the `oneharness-core` that release embeds (`oneharness` 0.35.0 depends on
-/// `^0.38.0`, whose `domain::report::SCHEMA_VERSION` is `0.19`). The gate holds
+/// the `oneharness-core` that release embeds (`oneharness` 0.37.0 depends on
+/// `^0.40.0`, whose `domain::report::SCHEMA_VERSION` is `0.20`). The gate holds
 /// the linked core's declared schema equal to it (see [`MIN_ONEHARNESS`] for why
 /// the schema, not a version, is what ties the two), so a relink that moves the
 /// report fails until the floor and this constant follow.
@@ -75,12 +75,15 @@ const MIN_ONEHARNESS: &str = "0.35.0";
 /// operator sees names a schema, and a second number in a CLI message would be
 /// one more copy to drift.
 #[cfg(test)]
-const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.19";
+const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.20";
 
 /// The oldest `oneharness-core` this crate may be built against: the release
-/// that parses report schema `0.19`, the one [`MIN_ONEHARNESS`] writes, and the
-/// first with confidentiality domains (`io::confidentiality`, `domain::shape`),
-/// which a sealed conversation is built on. From 0.37.0 it has `skills::locate`, `RunRequest::required_skills` and
+/// that parses report schema `0.20`, the one [`MIN_ONEHARNESS`] writes, and the
+/// first with the sealed sandbox. It carries domain export (`Domain::export`,
+/// `ExportRequest`), which the engine linking onejudge needs on the one core
+/// both share.
+/// From 0.38.0 it has confidentiality domains (`io::confidentiality`,
+/// `domain::shape`), which a sealed conversation is built on. From 0.37.0 it has `skills::locate`, `RunRequest::required_skills` and
 /// `RunResult::skills`, which a conversation's required skills ride. From
 /// 0.34.0 it declares `[harness.codex] skip_git_repo_check`, without which every
 /// config onejudge reads with the linked loader refuses that key. From 0.33.1 it
@@ -93,7 +96,7 @@ const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.19";
 /// layered config list and per-run history pointer reader. The manifest requirement is held to it by
 /// the gate below.
 #[cfg(test)]
-const MIN_ONEHARNESS_CORE: &str = "0.38.0";
+const MIN_ONEHARNESS_CORE: &str = "0.40.0";
 
 /// Errors surfaced by the CLI. Config/validation problems are separated from IO
 /// and engine failures so the entrypoint can exit with a fitting code.
@@ -1192,7 +1195,9 @@ fn execute(
                     ))
             )))
         }
-        _ => domain.map(Sealing::open).transpose(),
+        _ => domain
+            .map(|domain| Sealing::open(domain, std::path::Path::new(&plan.conversation.skill.dir)))
+            .transpose(),
     });
     let sealing = match sealing {
         Ok(Some(sealing)) => Ok(sealing),
@@ -1257,14 +1262,25 @@ struct Sealing {
 
 impl Sealing {
     /// Enter `domain`'s live area — inherited, shared with another conversation
-    /// of this process, or opened for this one.
-    fn open(domain: Domain) -> Result<Self, CliError> {
+    /// of this process, or opened for this one — refused before any turn unless
+    /// `worktree`, where the sides run, lies inside it.
+    fn open(domain: Domain, worktree: &std::path::Path) -> Result<Self, CliError> {
         // Before any turn: a domain whose store cannot be opened could run the
         // whole conversation and then have nowhere to keep its report.
         domain
             .store()
             .map_err(|error| crate::SealError::domain(domain.name(), &error))?;
-        let scope = crate::sealed::Scope::enter(&domain)?;
+        let mut scope = crate::sealed::Scope::enter(&domain)?;
+        // oneharness refuses every sealed turn run outside its live area, so a
+        // worktree elsewhere would fail the first turn; say so before it starts.
+        // An area this conversation opened is removed on the way out.
+        if !scope.holds(worktree) {
+            scope.release(domain.name())?;
+            return Err(crate::SealError::WorktreeOutsideLiveArea {
+                domain: domain.name().to_string(),
+            }
+            .into());
+        }
         let seal = crate::sealed::SideSeal::new(
             "conversation",
             domain.name(),

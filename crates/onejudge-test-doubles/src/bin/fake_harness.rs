@@ -218,10 +218,17 @@ fn main() {
         descendant(handle);
         return;
     }
-    // `codex --version`: what the linked engine asks before keying a shared
-    // app-server, and the one invocation that carries no prompt.
+    // `--version`, the one invocation that carries no prompt, answered in the
+    // shape of the harness this binary was started as. `codex --version` is what
+    // the linked engine asks before keying a shared app-server; `claude
+    // --version` is what it asks before a sealed turn, which it ends `sandbox`
+    // unless the release is one whose sandbox holds the file tools (2.1.314+).
     if args == ["--version"] {
-        emit("codex-cli 0.0.0-onejudge-fake");
+        emit(if invoked_as_codex() {
+            "codex-cli 0.0.0-onejudge-fake"
+        } else {
+            "2.1.337 (Claude Code; onejudge fake)"
+        });
         return;
     }
     // `codex app-server … --listen unix://PATH`: the shared server a controlled
@@ -990,6 +997,20 @@ fn steering(args: &[String]) -> (String, String) {
         text.push_str(&buffer);
     }
     (text, buffer)
+}
+
+/// Whether this binary was started under a `codex` name — how a journey plays
+/// Codex with it (copied onto `PATH` as `codex`) rather than the `claude-code`
+/// it is pinned as through `[harness.<id>] bin` everywhere else.
+fn invoked_as_codex() -> bool {
+    std::env::args_os()
+        .next()
+        .map(std::path::PathBuf::from)
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .is_some_and(|stem| stem.starts_with("codex"))
 }
 
 /// Read a stream-json turn's prompt frame into `buffer`, answering the billing
