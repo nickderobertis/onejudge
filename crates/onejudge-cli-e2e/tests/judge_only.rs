@@ -16,6 +16,8 @@ use std::process::{Command, Stdio};
 use onejudge::{Decision, JudgeValue, Report, Role};
 use onejudge_test_doubles::{self as doubles, support};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// The bar the config states.
 const PERSONA: &str = "A staff engineer reviewing a rollout plan.";
 const DONE_WHEN: &str = "the plan names a rollback step";
@@ -164,11 +166,6 @@ impl Journey {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // Hermetic: the host's oneharness overrides are a config layer above every
-        // file, so they would decide what the journey asserts.
-        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
-            command.env_remove(key);
-        }
         for (key, value) in env {
             command.env(key, value);
         }

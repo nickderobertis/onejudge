@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use onejudge::cli::{Config, STARTER_CONFIG};
 use onejudge::load_skill;
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 fn golden() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
 }

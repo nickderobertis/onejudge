@@ -16,6 +16,8 @@ use onejudge::{
 };
 use onejudge_test_doubles::{self as doubles, support};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// The two skills every journey requires: where each lives under the worktree,
 /// its body, and the SHA-256 of that body's bytes.
 const SKILLS: [(&str, &str, &str, &str); 2] = [
@@ -45,13 +47,9 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(name: &str) -> Self {
-        // Neither the host's oneharness overrides nor its user file may decide
-        // what the journey asserts; nextest runs each test in its own process.
-        for (key, _) in std::env::vars() {
-            if key.starts_with("ONEHARNESS_") {
-                std::env::remove_var(key);
-            }
-        }
+        // The host's user file may not decide what the journey asserts (its
+        // `ONEHARNESS_*` overrides are gone at process start); nextest runs each
+        // test in its own process.
         let root = support::scratch_path(name);
         let _ = std::fs::remove_dir_all(&root);
         let worktree = root.join("worktree");

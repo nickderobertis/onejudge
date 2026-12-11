@@ -25,6 +25,8 @@ use onejudge::cli::{
 };
 use onejudge::{Conversation, Engine, Observation, Outcome, StreamEvent, Telemetry};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// The public shape of the observing and streaming entry points, pinned at compile
 /// time from a consumer's vantage point: each coercion below names the exact
 /// signature the contract mandates, so a drift in any parameter or return type is
@@ -3888,15 +3890,10 @@ fn run_with_judge_history(
         .arg(&config)
         .args(["--session", session])
         .env("ONEHARNESS_HISTORY_DIR", &store)
-        // Hermetic: no user-level oneharness config or environment override
-        // reaches either party (a host exporting a pointer file or labels would
-        // otherwise have this run's records written into its own); onejudge
+        // Hermetic: no user-level oneharness config reaches either party (the
+        // host's `ONEHARNESS_*` overrides are gone at process start); onejudge
         // itself asks every call to record.
         .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env_remove("ONEHARNESS_CONFIG")
-        .env_remove("ONEHARNESS_HISTORY")
-        .env_remove("ONEHARNESS_HISTORY_POINTER_FILE")
-        .env_remove("ONEHARNESS_HISTORY_LABELS")
         .env_remove("ONEJUDGE_SESSION")
         .output()
         .unwrap();
@@ -4175,10 +4172,6 @@ fn recording_in_process_history_reads_no_legacy_index_and_changes_no_other_sessi
         .args(["run", config.to_str().unwrap(), "--format", "json"])
         .env("ONEHARNESS_HISTORY_DIR", &store)
         .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env_remove("ONEHARNESS_CONFIG")
-        .env_remove("ONEHARNESS_HISTORY")
-        .env_remove("ONEHARNESS_HISTORY_POINTER_FILE")
-        .env_remove("ONEHARNESS_HISTORY_LABELS")
         .env_remove("ONEJUDGE_SESSION")
         .output()
         .unwrap();
@@ -4562,9 +4555,6 @@ impl PostureRun {
             .args(["--cwd", self.dir.to_str().unwrap()])
             .env("ONEJUDGE_FAKE_ONEHARNESS_ENGINE", "1")
             .env("XDG_CONFIG_HOME", self.dir.join("xdg"));
-        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
-            command.env_remove(key);
-        }
         for (key, value) in &self.env {
             command.env(key, value);
         }
@@ -4631,12 +4621,8 @@ impl PostureRun {
             .current_dir(&self.dir)
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("xdg"));
-        // Hermetic: an `ONEHARNESS_*` override in the environment running the suite
-        // is a config layer above every file, so it would decide what these
-        // journeys assert about. Each journey sets the ones it is about.
-        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
-            command.env_remove(key);
-        }
+        // The suite's own `ONEHARNESS_*` overrides are gone at process start, so
+        // each journey sets the ones it is about.
         if self.seam == Seam::Spawned {
             command
                 .env("ONEJUDGE_FAKE_ONEHARNESS_ENGINE", "1")
@@ -5617,9 +5603,6 @@ fn an_observed_run_delivers_a_judges_tool_events_after_its_turn_opens_and_before
     // Through the library's observing entry point, in this process — so the
     // environment the linked engine and a spawned oneharness read is this
     // test's own (nextest gives every test its own process).
-    for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
-        std::env::remove_var(key);
-    }
     for seam in Seam::BOTH {
         let run = PostureRun::new("observed", seam);
         std::env::set_current_dir(&run.dir).unwrap();
@@ -5741,17 +5724,13 @@ fn watch_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// `onejudge` with `args`, hermetic: every `ONEHARNESS_*` override removed and
-/// streams kept in `watch`.
+/// `onejudge` with `args`, streams kept in `watch`.
 fn onejudge_in(watch: &Path, cwd: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(onejudge_bin());
     command
         .args(args)
         .current_dir(cwd)
         .env("ONEJUDGE_WATCH_DIR", watch);
-    for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
-        command.env_remove(key);
-    }
     command
 }
 
@@ -6187,9 +6166,6 @@ impl PooledCodex {
             .env("PATH", &self.path)
             .env("XDG_STATE_HOME", &self.state)
             .env("XDG_CONFIG_HOME", self.dir.join("xdg"));
-        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
-            command.env_remove(key);
-        }
         command
     }
 
@@ -6436,9 +6412,7 @@ impl WorkerConfigRun {
             .env("APPDATA", self.root.join("config-home"))
             .env("HOME", self.root.join("home"))
             .env_remove(WC_UNSET);
-        for (key, _) in std::env::vars()
-            .filter(|(key, _)| key.starts_with("ONEHARNESS_") || key.starts_with("ONEJUDGE_"))
-        {
+        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEJUDGE_")) {
             command.env_remove(key);
         }
         for (key, value) in env {
@@ -6653,9 +6627,6 @@ impl RequiredSkills {
             .env("APPDATA", self.root.join("config-home"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("HOME", self.root.join("home"));
-        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("ONEHARNESS_")) {
-            command.env_remove(key);
-        }
         command.output().unwrap()
     }
 }

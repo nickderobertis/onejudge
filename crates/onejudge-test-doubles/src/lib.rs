@@ -19,6 +19,29 @@ use std::sync::{Mutex, OnceLock};
 
 pub mod support;
 
+#[doc(hidden)]
+pub use ctor as __ctor;
+
+/// Installs, in the test binary it is invoked in, a process-start hook running
+/// [`support::remove_inherited_oneharness_environment`] — once, before `main`,
+/// so before the harness starts a test thread and before any test builds a
+/// provider or engine. Invoke it once at the top of each suite's test file.
+///
+/// A constructor rather than a call at the top of each test, because a test
+/// that builds a provider without that call would silently read the
+/// operator's overrides again, and because a test removing variables while
+/// another thread of the same binary reads them is a data race under a plain
+/// `cargo test`.
+#[macro_export]
+macro_rules! isolate_oneharness_environment {
+    () => {
+        #[$crate::__ctor::ctor(crate_path = $crate::__ctor)]
+        unsafe fn __onejudge_isolate_oneharness_environment() {
+            $crate::support::remove_inherited_oneharness_environment();
+        }
+    };
+}
+
 /// The environment variable naming the directory the doubles were built into.
 /// The coverage run sets it: its suites are built into the instrumented target
 /// directory, while the doubles stay the uninstrumented ones

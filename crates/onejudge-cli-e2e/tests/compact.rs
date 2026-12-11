@@ -14,6 +14,8 @@ use onejudge::{agent_session_name, supervisor_session_name};
 use onejudge_test_doubles::{self as doubles, support};
 use serde_json::Value;
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// The context size every filed turn records.
 const SIZE: u64 = 1000;
 

@@ -23,6 +23,8 @@ use onejudge_test_doubles::{self as doubles, support};
 
 use support::{control_store, scratch_path, use_private_session_store};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// The `--session` each invocation in a fake-oneharness argv log carried.
 fn threaded_sessions(log: &std::path::Path) -> Vec<Option<String>> {
     std::fs::read_to_string(log)

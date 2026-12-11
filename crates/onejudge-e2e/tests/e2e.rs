@@ -27,6 +27,8 @@ use support::{
 #[cfg(unix)]
 use support::{kill_group, process_exists, OwnedProcessGroups};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// A [`CommandProvider`] pointed at the built echo test double.
 fn echo() -> CommandProvider {
     CommandProvider::new(vec![doubles::echo_provider().to_string()]).unwrap()

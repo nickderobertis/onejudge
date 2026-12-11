@@ -24,6 +24,8 @@ use onejudge::{
 };
 use onejudge_test_doubles::{self as doubles, support};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// The context size every filed turn records unless a journey names another.
 const SIZE: u64 = 1000;
 

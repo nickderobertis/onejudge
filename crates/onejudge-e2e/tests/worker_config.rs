@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use onejudge::{Conversation, Engine, Observation, OneharnessProvider, Settings, Skill};
 use onejudge_test_doubles::{self as doubles, support};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// Set by every file, to a value naming the file: which one won.
 const SHARED: &str = "ONEJUDGE_WC_SHARED";
 /// Each set by one file only: whether that file was read at all.
@@ -76,13 +78,8 @@ impl Sandbox {
     /// `poisoned` gives both discovered files the unresolvable indirection;
     /// `user_top` and `project_top` land above each file's tables.
     fn new(name: &str, harness: &str, poisoned: bool, user_top: &str, project_top: &str) -> Self {
-        // Neither the host's oneharness overrides nor its user file may reach a
-        // journey: the dispatch host enables history through the environment.
-        for (key, _) in std::env::vars() {
-            if key.starts_with("ONEHARNESS_") {
-                std::env::remove_var(key);
-            }
-        }
+        // The host's user file may not reach a journey (its `ONEHARNESS_*`
+        // overrides are gone at process start).
         std::env::remove_var(UNSET);
         let root = support::scratch_path(name);
         let _ = std::fs::remove_dir_all(&root);

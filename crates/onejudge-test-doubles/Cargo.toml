@@ -23,6 +23,10 @@ oneharness-core = { workspace = true }
 oneharness = "=0.37.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
+# `isolate_oneharness_environment!`: a suite's process-start hook, so the
+# operator's `ONEHARNESS_*` overrides are gone before any test thread starts.
+# The proc macro alone: the hook is a function, which needs neither `std` nor `dtor`.
+ctor = { version = "0.8", default-features = false, features = ["proc_macro"] }
 
 [target.'cfg(unix)'.dependencies]
 # `support`'s process-group hook and liveness checks.
