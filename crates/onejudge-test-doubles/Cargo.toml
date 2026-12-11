@@ -31,6 +31,11 @@ rustix = { workspace = true }
 # (an uncatchable SIGKILL is exactly what that double proves is not enough).
 signal-hook = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+# `onejudge-fake-harness` clears its standard handles' inherit flag before it
+# spawns a descendant meant to let go of them, which std offers no call for.
+windows-sys = { workspace = true }
+
 # Each double is spawned by the suites, never tested on its own: its behaviour is
 # asserted through the journeys that drive it.
 [[bin]]
