@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "clap",
  "oneharness-core",
@@ -1134,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "onejudge-cli-e2e"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "oneharness-core",
  "onejudge",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "onejudge-e2e"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "oneharness-core",
  "onejudge",
@@ -1157,14 +1157,14 @@ dependencies = [
 
 [[package]]
 name = "onejudge-live"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "onejudge",
 ]
 
 [[package]]
 name = "onejudge-llmlint-real"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "onejudge",
  "onejudge-test-doubles",
@@ -1174,14 +1174,14 @@ dependencies = [
 
 [[package]]
 name = "onejudge-release-targets"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "onejudge-repo",
 ]
 
 [[package]]
 name = "onejudge-repo"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "onejudge-test-doubles"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "oneharness",
  "oneharness-core",

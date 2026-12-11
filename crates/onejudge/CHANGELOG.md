@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.1](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.0...onejudge-v0.29.1) - 2026-12-11
+
+### Fixed
+
+- *(sealed)* run onejudge's sealed conversations and their proofs on Windows ([#299](https://github.com/nickderobertis/onejudge/pull/299))
+
 ## [0.29.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.28.0...onejudge-v0.29.0) - 2026-12-09
 
 ### Fixed
