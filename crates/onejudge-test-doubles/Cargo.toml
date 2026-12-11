@@ -57,3 +57,8 @@ test = false
 name = "onejudge-oneharness-cli"
 path = "src/bin/oneharness_cli.rs"
 test = false
+
+[[bin]]
+name = "onejudge-scripted-command"
+path = "src/bin/scripted_command.rs"
+test = false

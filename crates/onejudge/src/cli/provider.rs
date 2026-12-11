@@ -915,7 +915,6 @@ mod tests {
 
     /// A seal over a domain of its own under the system temporary directory,
     /// the vault that seal keeps a side's words in, and the directory to remove.
-    #[cfg(unix)]
     fn seal_in(
         name: &str,
     ) -> (
@@ -945,9 +944,6 @@ mod tests {
         (seal, vault, root)
     }
 
-    // Unix only, as the sealed journeys are: a domain's root and key are
-    // created with the owner-only modes oneharness gives them there.
-    #[cfg(unix)]
     #[test]
     fn every_call_of_a_sealed_side_fails_as_its_classification_and_keeps_the_words() {
         use crate::{JudgeKind, TurnOutcome};

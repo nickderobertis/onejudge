@@ -172,6 +172,15 @@
 //! handshake, `identity` being `ONEJUDGE_FAKE_HARNESS_IDENTITY` as the variant
 //! that started it set it — so a journey counts the candidates of a chain that
 //! were ever started, whether or not a prompt reached them.
+//!
+//! **A harness that leaves a process behind.** `ONEJUDGE_FAKE_HARNESS_ORPHAN`
+//! names a directory: every turn-taking invocation given it spawns the idle
+//! descendant `[[descendant:…]]` spawns, publishing `<pid> <port>` to
+//! `DIR/<this harness's pid>`, and then takes its turn as it would have —
+//! answering, or dying under `[[die:…]]`. Nothing this harness does ends that
+//! descendant, so only the teardown of the tree oneharness owns can: a journey
+//! reads from its port whether a turn that ended, normally or not, left a process
+//! running.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -278,6 +287,10 @@ fn main() {
             &path,
             &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd, "env": env}),
         );
+    }
+    if let Some(dir) = std::env::var_os("ONEJUDGE_FAKE_HARNESS_ORPHAN").filter(|d| !d.is_empty()) {
+        let handle = Path::new(&dir).join(std::process::id().to_string());
+        spawn_descendant(&handle.display().to_string());
     }
     let scripted = if evaluator {
         scripted_judge_answer(&prompt)

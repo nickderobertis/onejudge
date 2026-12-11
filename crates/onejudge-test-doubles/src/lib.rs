@@ -1,7 +1,7 @@
 //! The deterministic test doubles every onejudge suite drives as real
 //! subprocesses, and the one way those suites find them.
 //!
-//! The four doubles are this crate's `[[bin]]`s (`src/bin/`). A suite in another
+//! The doubles are this crate's `[[bin]]`s (`src/bin/`). A suite in another
 //! package cannot name them through `env!("CARGO_BIN_EXE_…")` — Cargo sets those
 //! only for the bins of the package that owns the test — so [`echo_provider`]
 //! and its siblings resolve the freshly built executable instead: from
@@ -55,6 +55,12 @@ pub fn oneharness_cli() -> &'static str {
 /// `onejudge-fake-llmlint`: stands in for the `llmlint` CLI.
 pub fn fake_llmlint() -> &'static str {
     double("onejudge-fake-llmlint")
+}
+
+/// `onejudge-scripted-command`: a command judge, a marking wrapper, and the
+/// other stand-ins a journey would otherwise write as a shell script.
+pub fn scripted_command() -> &'static str {
+    double("onejudge-scripted-command")
 }
 
 /// The `onejudge` CLI, built into the same profile directory as the running

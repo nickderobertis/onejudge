@@ -6,7 +6,8 @@
 //! oneharness running for real in process and only the paid harness doubled:
 //! `onejudge-fake-harness`, pinned as a cleared `claude-code` variant through
 //! ordinary oneharness config, answering the billing handshake a sealed turn
-//! opens with. A command judge is a shell script speaking `docs/protocol.md`.
+//! opens with. A command judge is `onejudge-scripted-command` speaking
+//! `docs/protocol.md`, a program on every platform, where a shell script is not.
 //!
 //! **Canaries.** Every string a journey plants where sealed content lives — a
 //! prompt, a reply, a tool's argument and output, a child's stdout and stderr,
@@ -14,10 +15,12 @@
 //! root, so one search finds any of them, and any path under a domain root, in
 //! a place it must never reach. Nothing here is real data: every value is
 //! synthetic and says so.
-#![cfg(unix)]
+//!
+//! **Platforms.** Every journey runs on Linux, macOS and Windows but the ones
+//! that redirect a live turn — an interrupt, or a note delivered into one — which
+//! need oneharness's control socket, a unix socket on every run, sealed or not.
 
 use std::ops::ControlFlow;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -157,15 +160,22 @@ impl Sandbox {
         self.root.join("prompts.jsonl")
     }
 
-    /// `domain`'s root: short, under `/tmp`, because a sealed Claude Code turn
-    /// binds its sandbox's sockets under the live area, and oneharness refuses
-    /// a root that would put one past the platform's unix-socket limit (47
-    /// bytes on Linux). Named for this journey, so no two journeys share one.
+    /// `domain`'s root: short, under `/tmp` on unix, because a sealed Claude
+    /// Code turn binds its sandbox's sockets under the live area, and
+    /// oneharness refuses a root that would put one past the platform's
+    /// unix-socket limit (47 bytes on Linux). Windows binds none, so there it is
+    /// under the temporary directory. Named for this journey, so no two journeys
+    /// share one.
     fn domain_root(&self, domain: &str) -> PathBuf {
         use std::hash::{Hash, Hasher};
         let mut journey = std::collections::hash_map::DefaultHasher::new();
         self.root.hash(&mut journey);
-        PathBuf::from("/tmp").join(format!("{CANARY}-{:08x}-{domain}", journey.finish() as u32))
+        let base = if cfg!(unix) {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        base.join(format!("{CANARY}-{:08x}-{domain}", journey.finish() as u32))
     }
 
     /// One oneharness config file running the fake harness as a cleared variant.
@@ -252,74 +262,20 @@ impl Sandbox {
         domain
     }
 
-    /// An executable shell script at `name`.
-    fn script(&self, name: &str, body: &str) -> PathBuf {
-        let path = self.root.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
-    /// A command judge speaking `docs/protocol.md`: it records the environment
-    /// it was started with and the request it was handed under `<name>.*`, says
-    /// something on stderr, and answers by `mode`.
-    ///
-    /// * `continue-once` — `completion:false` with a message on its first
-    ///   `supervisor` request, `completion:true` after;
-    /// * `complete` — `completion:true`;
-    /// * `continue` — `completion:false` with a message, every time;
-    /// * `no-instruction` — `completion:false` with a reason and no message;
-    /// * `exit` — print on both streams, then exit 3;
-    /// * `malformed` — an answer that is not the protocol's.
-    ///
-    /// Its `judge` answer passes and its `assess` answer is prose, each in words
-    /// of its own.
+    /// A command judge speaking `docs/protocol.md` (`onejudge-scripted-command
+    /// judge`): it records the environment it was started with and the request
+    /// it was handed under `<name>.*`, says something on stderr, and answers by
+    /// `mode` — `continue-once`, `complete`, `continue`, `no-instruction`,
+    /// `exit` or `malformed`, as that double documents — every word it says
+    /// carrying `qzcanary-<name>`.
     fn command_judge(&self, name: &str, mode: &str) -> Vec<String> {
-        let base = self.root.join(name).display().to_string();
-        let say = |what: &str| canary(&format!("{name}-{what}"));
-        let script = self.script(
-            &format!("{name}.sh"),
-            &format!(
-                r#"mode="$1"
-base={base:?}
-: > "$base.started"
-env > "$base.env"
-IFS= read -r request
-printf '%s\n' "$request" >> "$base.requests"
-printf '%s\n' {stderr:?} >&2
-case "$request" in
-  *'"op":"supervisor"'*)
-    asked=$(grep -c '"op":"supervisor"' "$base.requests")
-    case "$mode" in
-      exit) printf '%s\n' {stdout:?}; exit 3 ;;
-      malformed) printf '%s\n' {malformed:?} ;;
-      no-instruction) printf '%s\n' '{{"completion":false,"reason":{settle:?}}}' ;;
-      continue) printf '%s\n' '{{"completion":false,"message":{message:?},"reason":{reason:?}}}' ;;
-      continue-once)
-        if [ "$asked" -le 1 ]; then
-          printf '%s\n' '{{"completion":false,"message":{message:?},"reason":{reason:?}}}'
-        else
-          printf '%s\n' '{{"completion":true,"reason":{done:?}}}'
-        fi ;;
-      *) printf '%s\n' '{{"completion":true,"reason":{done:?}}}' ;;
-    esac ;;
-  *'"op":"judge"'*) printf '%s\n' '{{"value":true,"reason":{verdict:?}}}' ;;
-  *'"op":"assess"'*) printf '%s\n' '{{"text":{assessment:?}}}' ;;
-  *) printf '%s\n' '{{"message":"next","stop":false}}' ;;
-esac
-"#,
-                stderr = say("stderr"),
-                stdout = say("stdout"),
-                malformed = say("malformed-answer"),
-                settle = say("settle-reason"),
-                message = say("message"),
-                reason = say("reason"),
-                done = say("done-reason"),
-                verdict = say("verdict-reason"),
-                assessment = say("assessment"),
-            ),
-        );
-        vec![script.display().to_string(), mode.to_string()]
+        vec![
+            doubles::scripted_command().to_string(),
+            "judge".to_string(),
+            self.root.join(name).display().to_string(),
+            canary(name),
+            mode.to_string(),
+        ]
     }
 
     /// Run the `onejudge` binary in the worktree, with `extra` in its
@@ -607,17 +563,16 @@ fn sides_resolving_to_different_domains_are_refused_before_any_turn() {
 }
 
 /// A stand-in command that leaves a marker the moment it is started, then runs
-/// `exec`.
-fn marking(sandbox: &Sandbox, name: &str, exec: &str) -> (PathBuf, PathBuf) {
+/// `program`: its argv, and the marker.
+fn marking(sandbox: &Sandbox, name: &str, program: &str) -> (Vec<String>, PathBuf) {
     let marker = sandbox.root.join(format!("{name}.started"));
-    let script = sandbox.script(
-        &format!("{name}.sh"),
-        &format!(
-            ": > {:?}\nexec {exec} \"$@\"\n",
-            marker.display().to_string()
-        ),
-    );
-    (script, marker)
+    let command = vec![
+        doubles::scripted_command().to_string(),
+        "mark".to_string(),
+        marker.display().to_string(),
+        program.to_string(),
+    ];
+    (command, marker)
 }
 
 #[test]
@@ -629,14 +584,21 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
     let named = sandbox.harness_config("named.toml", Some(DOMAIN), &[DOMAIN], &passing("llm"));
     let declared = sandbox.harness_config("declared.toml", None, &[DOMAIN], &passing("llm"));
     let (worker, worker_started) = marking(&sandbox, "command-worker", doubles::echo_provider());
-    let (lint, lint_started) = marking(&sandbox, "llmlint", doubles::fake_llmlint());
+    // llmlint's `bin` is one executable, so the double itself leaves the trace:
+    // every invocation, the probe included, appends its argv here.
+    let lint = doubles::fake_llmlint();
+    let lint_started = sandbox.root.join("llmlint.argv");
+    let traced = (
+        "ONEJUDGE_FAKE_LLMLINT_ARGV".to_string(),
+        lint_started.display().to_string(),
+    );
+    std::env::set_var(&traced.0, &traced.1);
     let judge_started = sandbox.root.join("scan.started");
 
     let command_worker = |config: &Path| {
         format!(
             "task: \"work\"\nprovider:\n  kind: split\n  skill:\n    kind: command\n    \
-             command: [{:?}]\n  judge:\n    kind: oneharness\n    judge_config: {:?}\n{USER}",
-            worker.display().to_string(),
+             command: {worker:?}\n  judge:\n    kind: oneharness\n    judge_config: {:?}\n{USER}",
             config.display().to_string()
         )
     };
@@ -644,18 +606,20 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
         format!(
             "task: \"work\"\nprovider:\n  kind: split\n  skill:\n    kind: oneharness\n    \
              worker_config: {config:?}\n  judges:\n    - kind: oneharness\n      label: review\n      \
-             judge_config: {config:?}\n    - kind: llmlint\n      label: lint\n      bin: {:?}\n{USER}",
-            lint.display().to_string(),
+             judge_config: {config:?}\n    - kind: llmlint\n      label: lint\n      bin: {lint:?}\n{USER}",
             config = config.display().to_string()
         )
     };
-    let through_environment = vec![("ONEHARNESS_DOMAIN".to_string(), DOMAIN.to_string())];
+    let through_environment = vec![
+        ("ONEHARNESS_DOMAIN".to_string(), DOMAIN.to_string()),
+        traced.clone(),
+    ];
 
     let refused = [
         (
             "a command worker under a judge whose config names the domain",
             command_worker(&named),
-            Vec::new(),
+            vec![traced.clone()],
             "sealed conversation refuses command side worker: it cannot be sealed",
         ),
         (
@@ -667,7 +631,7 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
         (
             "an llmlint judge beside a judge whose config names the domain",
             llmlint_judge(&named),
-            Vec::new(),
+            vec![traced.clone()],
             "sealed conversation refuses llmlint side lint: it cannot be sealed",
         ),
         (
@@ -696,7 +660,7 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
             std::env::set_var(name, value);
         }
         let resolved = sandbox.plan(yaml);
-        for (name, _) in environment {
+        for (name, _) in environment.iter().filter(|(name, _)| *name != traced.0) {
             std::env::remove_var(name);
         }
         match resolved {
@@ -732,7 +696,10 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
          judge_config: {config:?}\n    - kind: command\n      label: scan\n      command: {scan:?}\n{USER}",
         config = named.display().to_string()
     );
-    let output = sandbox.onejudge(&["run", &sandbox.config(&allowed), "--format", "json"], &[]);
+    let output = sandbox.onejudge(
+        &["run", &sandbox.config(&allowed), "--format", "json"],
+        std::slice::from_ref(&traced),
+    );
     assert_eq!(output.status.code(), Some(0), "{}", streams(&output));
     assert!(judge_started.exists(), "the command judge never ran");
     sandbox.leave();
@@ -744,7 +711,10 @@ fn a_sealed_plan_refuses_a_command_worker_and_an_llmlint_judge_before_anything_s
         ("a command worker", command_worker(&open), &worker_started),
         ("an llmlint judge", llmlint_judge(&open), &lint_started),
     ] {
-        let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
+        let output = sandbox.onejudge(
+            &["run", &sandbox.config(&yaml), "--format", "json"],
+            std::slice::from_ref(&traced),
+        );
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -1260,6 +1230,131 @@ fn assert_classified_failure(output: &Output, classification: &str) -> serde_jso
     failure
 }
 
+/// The processes the harness turns given `ONEJUDGE_FAKE_HARNESS_ORPHAN = dir`
+/// left behind them, one per turn, by the port each answers on while it runs.
+#[cfg(windows)] // only the Windows teardown journey reads it
+fn orphans(dir: &Path) -> Vec<u16> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .map(|handle| support::descendant_handle(&handle).1)
+        .collect()
+}
+
+/// Whether the process answering on `port` is gone within a few seconds:
+/// asked from outside the tree, so it holds however it ended.
+#[cfg(windows)] // only the Windows teardown journey reads it
+fn ends(port: u16) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while support::descendant_is_running(port) {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
+// Windows only, because only there does a turn's end reach a process its
+// harness left running: oneharness's Job Object kills every member when the
+// turn's tree is dropped. On unix a turn that exits normally ends its process
+// group only if a pipe is still held open, so a descendant that let go of its
+// streams outlives the turn there, sealed or not.
+#[cfg(windows)]
+#[test]
+fn a_sealed_conversation_that_ends_leaves_no_process_running_from_its_live_area() {
+    let sandbox = Sandbox::new("sealed-teardown");
+    let domain = sandbox.init_domain(DOMAIN);
+    let live = sandbox.opener(&domain);
+    let area = std::fs::canonicalize(live.path()).unwrap();
+    let dirs = [
+        ("worker", sandbox.root.join("worker-orphans")),
+        ("judge", sandbox.root.join("judge-orphans")),
+    ];
+    let orphaning = |side: usize| {
+        (
+            "ONEJUDGE_FAKE_HARNESS_ORPHAN",
+            dirs[side].1.display().to_string(),
+        )
+    };
+    let worker = sandbox.harness_config(
+        "worker.toml",
+        Some(DOMAIN),
+        &[DOMAIN],
+        std::slice::from_ref(&orphaning(0)),
+    );
+    let mut judging = passing("judge");
+    judging.push(orphaning(1));
+    let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &judging);
+
+    // A conversation that completes, and one whose worker dies after leaving its
+    // process behind, before any judge is asked.
+    for (case, extra, code, sides) in [
+        ("completed", String::new(), 0, &["worker", "judge"][..]),
+        (
+            "failed",
+            format!(" [[die:3:{}]]", canary("failure-words")),
+            2,
+            &["worker"][..],
+        ),
+    ] {
+        for (_, dir) in &dirs {
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let _ = std::fs::remove_file(sandbox.prompt_log());
+        let (task, _) = worker_task(&extra);
+        let yaml = split_yaml(&task, &worker, &judge, USER);
+        let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{case}: {}",
+            streams(&output)
+        );
+        assert_clean(case, &streams(&output));
+
+        // Every turn ran in the opener's area…
+        let turns = sandbox.prompts();
+        for side in sides {
+            assert!(
+                turns.iter().any(|turn| turn["side"] == *side),
+                "{case}: no {side} turn ran"
+            );
+        }
+        for turn in &turns {
+            let cwd = std::fs::canonicalize(turn["cwd"].as_str().unwrap()).unwrap();
+            assert!(
+                cwd.starts_with(&area),
+                "{case}: a turn ran in {}",
+                cwd.display()
+            );
+        }
+        // …and left a process there, which is gone now that the conversation is.
+        for (side, dir) in &dirs {
+            let left = orphans(dir);
+            assert_eq!(
+                left.is_empty(),
+                !sides.contains(side),
+                "{case}: the {side} turns left {left:?}"
+            );
+            for port in left {
+                assert!(
+                    ends(port),
+                    "{case}: a {side} process outlived the conversation"
+                );
+            }
+        }
+    }
+    sandbox.leave();
+}
+
 #[test]
 fn a_sealed_conversation_whose_harness_side_fails_names_the_side_and_its_exit_only() {
     let sandbox = Sandbox::new("sealed-harness-fails");
@@ -1717,6 +1812,7 @@ const HOLD_MS: u64 = 30_000;
 /// Run a sealed, controlled conversation whose worker turn is held by `hold`
 /// (given the marker file it touches), with `send` delivering a note once that
 /// marker exists; hand back what the embedder saw and the sender's answer.
+#[cfg(unix)] // only the interrupt journeys use it
 fn noted(
     sandbox: &Sandbox,
     hold: impl FnOnce(&Path) -> String,
@@ -1761,12 +1857,14 @@ fn release(held: &Path) {
 
 /// The interrupts a sealed report kept: each with the request onejudge sent
 /// and oneharness's answer.
+#[cfg(unix)] // only the interrupt journeys use it
 fn kept_interrupts(full: &str) -> Vec<serde_json::Value> {
     let full: serde_json::Value = serde_json::from_str(full.trim()).unwrap();
     full["interrupts"].as_array().cloned().unwrap_or_default()
 }
 
 #[test]
+#[cfg(unix)] // interrupts a live turn over oneharness's control socket, a unix socket
 fn an_interrupt_delivered_into_a_sealed_turn_leaves_nothing_of_the_turn_or_the_note() {
     let sandbox = Sandbox::new("sealed-interrupt-delivered");
     let domain = sandbox.init_domain(DOMAIN);
@@ -1831,6 +1929,7 @@ fn an_interrupt_delivered_into_a_sealed_turn_leaves_nothing_of_the_turn_or_the_n
 }
 
 #[test]
+#[cfg(unix)] // interrupts a live turn over oneharness's control socket, a unix socket
 fn an_interrupt_a_sealed_turn_refuses_leaves_nothing_of_the_refusal() {
     let sandbox = Sandbox::new("sealed-interrupt-refused");
     let domain = sandbox.init_domain(DOMAIN);
@@ -2029,23 +2128,40 @@ fn a_sealed_conversation_whose_worktree_is_outside_its_live_area_is_refused_befo
     none_ran("no area handed down");
 
     // The library seam: the typed refusal, and this process's environment left
-    // as it was.
-    match embed(sandbox.plan(&yaml).unwrap()).result {
-        Err(RunFailure {
-            error: CliError::Seal(onejudge::SealError::WorktreeOutsideLiveArea { domain }),
-            ..
-        }) => assert_eq!(domain, DOMAIN),
-        other => panic!(
-            "a sealed conversation ran outside its area: {:?}",
-            other.map(|summary| summary.completed)
-        ),
+    // as it was — however the worktree is spelled. On Windows that includes the
+    // verbatim `\\?\` prefix `canonicalize` hands back, which the comparison
+    // has to see through on the worktree's side as well as the area's.
+    let mut spellings = vec![("as written", sandbox.worktree().display().to_string())];
+    if cfg!(windows) {
+        let verbatim = std::fs::canonicalize(sandbox.worktree())
+            .unwrap()
+            .display()
+            .to_string();
+        assert!(verbatim.starts_with(r"\\?\"), "{verbatim}");
+        spellings.push(("verbatim", verbatim));
     }
-    none_ran("the library seam");
-    assert!(
-        std::env::var_os(&area).is_none(),
-        "the area was left exported"
-    );
-    assert!(std::env::var_os(&domain_variable).is_none());
+    for (spelling, dir) in spellings {
+        let mut plan = sandbox.plan(&yaml).unwrap();
+        plan.conversation.skill.dir = dir;
+        match embed(plan).result {
+            Err(RunFailure {
+                error: CliError::Seal(onejudge::SealError::WorktreeOutsideLiveArea { domain }),
+                ..
+            }) => assert_eq!(domain, DOMAIN, "{spelling}"),
+            other => panic!(
+                "{spelling}: a sealed conversation ran outside its area: {:?}",
+                other.map(|summary| summary.completed)
+            ),
+        }
+        none_ran(&format!(
+            "the library seam, the worktree spelled {spelling}"
+        ));
+        assert!(
+            std::env::var_os(&area).is_none(),
+            "{spelling}: the area was left exported"
+        );
+        assert!(std::env::var_os(&domain_variable).is_none(), "{spelling}");
+    }
 
     // An area handed down that the worktree is not inside: refused the same
     // way, and the opener's area left as it was handed.
@@ -2511,17 +2627,19 @@ fn a_sealed_run_whose_domain_stops_holding_it_fails_without_handing_back_a_repor
     let worker = sandbox.harness_config("worker.toml", Some(DOMAIN), &[DOMAIN], &[]);
     let (task, _) = worker_task("");
     let key = sandbox.root.join(format!("{DOMAIN}.key"));
+    // The key oneharness created, set aside as it was created, to be put back
+    // once the journey needs a store again.
+    let spare = sandbox.root.join(format!("{DOMAIN}.key.spare"));
+    std::fs::copy(&key, &spare).unwrap();
     // A judge that passes the work and, as it does, takes the domain's key away:
     // the conversation finishes with nowhere to keep its full report.
-    let thief = sandbox.script(
-        "thief.sh",
-        &format!(
-            "IFS= read -r request\nrm -f {:?}\nprintf '%s\\n' '{{\"completion\":true,\"reason\":{:?}}}'\n",
-            key.display().to_string(),
-            canary("thief-reason"),
-        ),
-    );
-    let yaml = scanned_yaml(&task, &worker, &[thief.display().to_string()], USER);
+    let thief = vec![
+        doubles::scripted_command().to_string(),
+        "take-key".to_string(),
+        key.display().to_string(),
+        canary("thief-reason"),
+    ];
+    let yaml = scanned_yaml(&task, &worker, &thief, USER);
     let output = sandbox.onejudge(&["run", &sandbox.config(&yaml), "--format", "json"], &[]);
     assert_eq!(output.status.code(), Some(2), "{}", streams(&output));
     assert_clean("stdout and stderr", &streams(&output));
@@ -2542,8 +2660,7 @@ fn a_sealed_run_whose_domain_stops_holding_it_fails_without_handing_back_a_repor
 
     // An opener's area that is no longer one: refused before any turn.
     sandbox.leave();
-    std::fs::write(&key, [7u8; 32]).unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&spare, &key).unwrap();
     std::fs::remove_file(sandbox.prompt_log()).unwrap();
     let gone = domain.open_live("gone").unwrap();
     let handed = gone.child_env();
@@ -2606,6 +2723,7 @@ fn a_sealed_plans_spawn_hook_is_offered_its_command_judge_and_no_harness() {
 }
 
 /// The answer of one `oneharness interrupt` a journey ran against a sealed turn.
+#[cfg(unix)] // only the interrupt journeys use it
 struct Interrupted {
     interrupt: Output,
     run: Output,
@@ -2616,6 +2734,7 @@ struct Interrupted {
 /// that turn touches exists — interrupt it from a separate process with the
 /// real `oneharness interrupt`, itself inside the same area. `after` runs once
 /// the interrupt has answered.
+#[cfg(unix)] // only the interrupt journeys use it
 fn interrupt_cli(
     sandbox: &Sandbox,
     live: &LiveArea,
@@ -2693,6 +2812,7 @@ fn interrupt_cli(
 }
 
 #[test]
+#[cfg(unix)] // interrupts a live turn over oneharness's control socket, a unix socket
 fn a_sealed_cli_turn_interrupted_from_outside_prints_nothing_of_it_in_any_format() {
     let sandbox = Sandbox::new("sealed-cli-interrupt");
     let domain = sandbox.init_domain(DOMAIN);
@@ -2744,6 +2864,7 @@ fn a_sealed_cli_turn_interrupted_from_outside_prints_nothing_of_it_in_any_format
 }
 
 #[test]
+#[cfg(unix)] // interrupts a live turn over oneharness's control socket, a unix socket
 fn a_sealed_cli_turn_that_refuses_an_interrupt_prints_nothing_of_it_in_any_format() {
     let sandbox = Sandbox::new("sealed-cli-interrupt-refused");
     let domain = sandbox.init_domain(DOMAIN);
