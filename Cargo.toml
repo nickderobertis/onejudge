@@ -94,6 +94,11 @@ rustix = { version = "1", features = ["process"] }
 # oneharness's cancellation contract. Test-only: only the `publish = false`
 # `onejudge-test-doubles` crate depends on it.
 signal-hook = "0.3"
+# Windows only, and for one call: `SetHandleInformation`, which the
+# `onejudge-fake-harness` double needs so a descendant it spawns inherits none of
+# its standard handles. Test-only (`onejudge-test-doubles`); already in the tree
+# via `oneharness-core`, so this costs a feature and no new dependency.
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
 # The release configuration's parser, for the repo-level suites; already in the
 # tree via `oneharness-core`, so it costs no new dependency.
 toml = "1"

@@ -172,6 +172,15 @@
 //! handshake, `identity` being `ONEJUDGE_FAKE_HARNESS_IDENTITY` as the variant
 //! that started it set it — so a journey counts the candidates of a chain that
 //! were ever started, whether or not a prompt reached them.
+//!
+//! **A harness that leaves a process behind.** `ONEJUDGE_FAKE_HARNESS_ORPHAN`
+//! names a directory: every turn-taking invocation given it spawns the idle
+//! descendant `[[descendant:…]]` spawns, publishing `<pid> <port>` to
+//! `DIR/<this harness's pid>`, and then takes its turn as it would have —
+//! answering, or dying under `[[die:…]]`. Nothing this harness does ends that
+//! descendant, so only the teardown of the tree oneharness owns can: a journey
+//! reads from its port whether a turn that ended, normally or not, left a process
+//! running.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -278,6 +287,10 @@ fn main() {
             &path,
             &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd, "env": env}),
         );
+    }
+    if let Some(dir) = std::env::var_os("ONEJUDGE_FAKE_HARNESS_ORPHAN").filter(|d| !d.is_empty()) {
+        let handle = Path::new(&dir).join(std::process::id().to_string());
+        spawn_descendant(&handle.display().to_string());
     }
     let scripted = if evaluator {
         scripted_judge_answer(&prompt)
@@ -1320,6 +1333,7 @@ fn idle(limit: Duration) {
 fn spawn_descendant(handle: &str) {
     let exe = std::env::current_exe()
         .unwrap_or_else(|e| fail(&format!("could not resolve this harness's own path: {e}")));
+    let_go_of_streams();
     // The `Child` is dropped, not waited on: dropping it does not kill the
     // process, which is the point — it must survive this harness the way a real
     // harness's own descendants do, so that only oneharness's teardown reaps it.
@@ -1364,8 +1378,60 @@ fn descendant(handle: &str) {
         .unwrap_or_else(|e| fail(&format!("could not write the handle {staging}: {e}")));
     std::fs::rename(&staging, handle)
         .unwrap_or_else(|e| fail(&format!("could not publish the handle {handle}: {e}")));
+    // Polled, never blocked on: a blocking `accept` waits for a connection that
+    // may never come, and then `SILENT_LIMIT` bounds nothing — a descendant whose
+    // teardown failed would idle on the runner until the job is cancelled.
+    // Connections still queue on a non-blocking listener, so a liveness probe
+    // answers either way.
+    listener
+        .set_nonblocking(true)
+        .unwrap_or_else(|e| fail(&format!("could not poll the liveness port: {e}")));
     let deadline = Instant::now() + SILENT_LIMIT;
     while Instant::now() < deadline {
-        drop(listener.accept());
+        match listener.accept() {
+            Ok(connection) => drop(connection),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => fail(&format!("could not answer on the liveness port: {e}")),
+        }
     }
 }
+
+/// Make this harness's own stdin, stdout and stderr uninheritable, so the
+/// descendant spawned next holds none of them.
+///
+/// On unix `Stdio::null()` already guarantees that: the descendant's standard
+/// streams are replaced and every other descriptor std opens is close-on-exec.
+/// On Windows it does not — `CreateProcess` hands a child *every* inheritable
+/// handle its parent holds, and the handles this harness was started with are
+/// inheritable, so the descendant would keep this turn's stdout pipe open after
+/// the harness exits. oneharness reads that pipe to its end before it reaps the
+/// turn, so an untimed turn would never end; a descendant that has truly let go
+/// of its streams is what this marker models.
+#[cfg(windows)]
+fn let_go_of_streams() {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: `handle` is this process's own standard handle, live for the
+        // whole process; only its inherit flag changes.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            fail(&format!(
+                "could not make a standard handle uninheritable: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+}
+
+/// Unix needs nothing: see the Windows definition.
+#[cfg(not(windows))]
+fn let_go_of_streams() {}

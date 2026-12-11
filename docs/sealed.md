@@ -265,3 +265,11 @@ domain root's name carries one token, so one search holds every outward surface
 — stdout under each format, stderr, the watch store, `onejudge watch`, the
 library's report, observations and errors, and the shared oneharness history —
 to carrying none of it, and holds the sealed report to carrying all of it.
+
+The journeys run on Linux, macOS and Windows, except the ones that redirect a
+live turn (an interrupt, or a note delivered into one), which need oneharness's
+control socket and so are unix-only. On Windows one journey also proves that a
+finished or failed conversation leaves no process its harness turns started
+running from the live area, which oneharness's Job Object guarantees there; on
+unix a descendant that let go of its streams outlives a turn that exited
+normally, sealed or not.
