@@ -24,13 +24,27 @@
 //!   counts: oneharness says that only once the replacement turn has opened with
 //!   the text, and on every other answer it never writes the text later.
 //! * A note it cannot present is handed back untaken with `Delivered::release`,
-//!   and taken again only once the turn ends, as a turn-end delivery: a note whose
-//!   framing is no redirect at all (past the size a redirect carries), and a note
-//!   whose redirect oneharness did not confirm (`no_active_turn`, `not_running`,
-//!   `unsupported`). The watch passes over it for the rest of the turn, leaves it
-//!   out of every later redirect's framing, and goes on waiting for the next note:
-//!   only the turn's end stops it. A released note whose deadline has passed
-//!   expires in that same moment.
+//!   left out of every later redirect's framing, and never stands in the way of a
+//!   later note. What happens to it next depends on why it could not be presented:
+//!   - **A refusal that can clear within the turn** — oneharness answered
+//!     `no_active_turn` or `not_running`, as it does when the aborted turn has not
+//!     ended within its delivery deadline or the socket could not be read — is
+//!     retried. The note is offered again once the turn shows activity the
+//!     refused attempt had not seen (an event fed to [`Watch::observe`]), and
+//!     again after the next refusal, until a redirect is confirmed, the note is
+//!     withdrawn or expires, or the turn ends. Never in a loop with nothing new to
+//!     try against: a turn that shows no activity is not dialled again. Activity
+//!     reaches the watch on a worker turn of an observing or streaming run; on a
+//!     turn whose activity the engine does not see, a refused note waits for the
+//!     turn's end, as every refused note once did.
+//!   - **A refusal that cannot clear within the turn** — a note whose framing is
+//!     no redirect at all (past the size a redirect carries), an `unsupported`
+//!     answer, or a served answer that opened no replacement turn — is passed
+//!     over for the rest of the turn.
+//!
+//!   Either way a note still untaken when the turn ends is taken then, as a
+//!   turn-end delivery: a refusal never drops a note. A released note whose
+//!   deadline has passed expires in that same moment.
 //!
 //! So until the turn ends, an interrupt note to the live party is presented as it
 //! arrives, whatever is queued ahead of it and whatever was withdrawn.
@@ -39,7 +53,9 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use oneharness_core::domain::control::{socket_path, ControlRequest, RedirectInput};
+use oneharness_core::domain::control::{
+    socket_path, ControlReason, ControlRequest, ControlResponse, RedirectInput,
+};
 use oneharness_core::domain::events::ActionEvent;
 use onemessagebus::Delivered;
 
@@ -96,6 +112,39 @@ pub(crate) struct Watch<'a> {
 struct State {
     ended: bool,
     observed: Observed,
+    /// Every event observed of the turn, of any kind: the turn's activity, which
+    /// is what says a refused redirect has something new to be tried against.
+    activity: u64,
+}
+
+/// Why a note could not be presented by redirecting the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The turn may yet take it: worth offering again at its next activity.
+    Transient,
+    /// Nothing within this turn will change the answer.
+    Permanent,
+}
+
+impl Refusal {
+    /// What oneharness's answer to a redirect says about trying again, or `None`
+    /// when the redirect was confirmed.
+    fn of(response: &ControlResponse) -> Option<Self> {
+        if response.is_redirected() {
+            return None;
+        }
+        Some(match response.reason() {
+            // The run, or the turn in it, was not where the redirect needed it at
+            // that moment — an abort the harness has not acted on yet, a write
+            // that raced the turn's end, a socket that could not be read.
+            Some(ControlReason::NoActiveTurn | ControlReason::NotRunning) => Refusal::Transient,
+            // The lever does not exist, or the frame is not one it parses.
+            Some(ControlReason::Unsupported) => Refusal::Permanent,
+            // Served without opening a replacement turn: retrying would abort the
+            // turn again for nothing.
+            None => Refusal::Permanent,
+        })
+    }
 }
 
 impl<'a> Watch<'a> {
@@ -134,6 +183,7 @@ impl<'a> Watch<'a> {
     /// measured against.
     pub(crate) fn observe(&self, event: &ActionEvent) {
         let mut state = self.state();
+        state.activity += 1;
         if crate::oneharness::tool_event(event).is_some() {
             state.observed.tools += 1;
         } else if event.kind == "message" {
@@ -175,15 +225,14 @@ impl<'a> Watch<'a> {
         addressed && note.delivery == Delivery::Interrupt
     }
 
-    /// Deliver `request` to the turn's socket, and say whether oneharness
-    /// confirmed the redirect.
+    /// Deliver `request` to the turn's socket, and hand back oneharness's answer.
     ///
     /// A refusal's words name the socket it could not reach — a path inside the
     /// live area of a sealed conversation — so there the frames exchanged are
     /// kept in the domain and only the answer leaves this function.
-    fn send(&self, request: &ControlRequest) -> bool {
+    fn send(&self, request: &ControlRequest) -> ControlResponse {
         let Some(seal) = self.seal else {
-            return oneharness_core::io::control::send(&self.socket, request).is_redirected();
+            return oneharness_core::io::control::send(&self.socket, request);
         };
         let mut frame = None;
         let response =
@@ -196,7 +245,17 @@ impl<'a> Watch<'a> {
         };
         seal.vault()
             .interrupt(party, request, &format!("{response:?}"), frame.as_deref());
-        response.is_redirected()
+        response
+    }
+
+    /// Redirect the turn with `input`: `None` once oneharness confirmed it, or
+    /// why it could not be.
+    fn redirect(&self, input: String) -> Option<Refusal> {
+        match RedirectInput::new(input) {
+            Ok(input) => Refusal::of(&self.send(&ControlRequest::redirect(input))),
+            // Past the size a redirect carries: no turn will take it.
+            Err(_) => Some(Refusal::Permanent),
+        }
     }
 
     /// The watch's whole life: run on its own thread from the turn's opening to
@@ -211,35 +270,46 @@ impl<'a> Watch<'a> {
                 return redirected;
             }
         }
-        // Notes this turn could not be redirected with — their framing was no
-        // redirect, or oneharness did not confirm the redirect: handed back for
-        // the turn's end, and passed over for the rest of the turn rather than
-        // claimed again on every poll.
+        // Notes this turn can never be redirected with — their framing was no
+        // redirect, or oneharness refused it for good: handed back for the turn's
+        // end, and passed over for the rest of the turn rather than claimed again
+        // on every poll.
         let mut passed_over: Vec<Note> = Vec::new();
+        // Notes refused for a reason that can clear within the turn, each with
+        // the turn's activity as its last attempt began: offered again only once
+        // the turn has shown activity since.
+        let mut deferred: Vec<(Note, u64)> = Vec::new();
         while !self.ended() {
+            let activity = self.state().activity;
             let Some(delivered) = self.inbox.take_if_within(POLL, |note| {
-                self.interrupts(note) && !passed_over.contains(note)
+                self.interrupts(note)
+                    && !passed_over.contains(note)
+                    && !deferred
+                        .iter()
+                        .any(|(waiting, at)| waiting == note && *at >= activity)
             }) else {
                 continue;
             };
+            let note = delivered.message().clone();
+            deferred.retain(|(waiting, _)| *waiting != note);
             presented.push(DeliveredNote {
-                note: delivered.message().clone(),
+                note: note.clone(),
                 delivered_to: self.party,
             });
             let input = (self.framing)(&presented);
-            let confirmed = RedirectInput::new(input.clone())
-                .map(ControlRequest::redirect)
-                .is_ok_and(|request| self.send(&request));
-            if !confirmed {
+            let attempted = self.state().activity;
+            if let Some(refusal) = self.redirect(input.clone()) {
                 // Never in front of the party, so never in a later redirect's
                 // framing either.
                 presented.pop();
-                passed_over.push(delivered.message().clone());
+                match refusal {
+                    Refusal::Transient => deferred.push((note, attempted)),
+                    Refusal::Permanent => passed_over.push(note),
+                }
                 delivered.release();
                 continue;
             }
             let at = self.state().observed.clone();
-            let note = delivered.message().clone();
             // A worker turn's redirect is the whole delivery, so its sender is
             // answered now; a supervisor's waits on the decision it reaches.
             let held = match self.party {
