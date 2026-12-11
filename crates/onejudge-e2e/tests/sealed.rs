@@ -87,11 +87,19 @@ impl Sandbox {
     }
 
     /// The environment every process of a journey runs in.
+    ///
+    /// Windows resolves oneharness's session store (and onejudge's judge
+    /// defaults) under `%LOCALAPPDATA%` and user config under `%APPDATA%`, not
+    /// the XDG names; left at the runner's, every journey and every other suite
+    /// share one store, and a session another suite bound to its own harness
+    /// refuses this journey's turn.
     fn env(&self) -> Vec<(&'static str, PathBuf)> {
         vec![
             ("HOME", self.root.join("home")),
             ("XDG_CONFIG_HOME", self.root.join("home/.config")),
             ("XDG_STATE_HOME", self.root.join("home/.state")),
+            ("APPDATA", self.root.join("home/.config")),
+            ("LOCALAPPDATA", self.root.join("home/.state")),
             ("ONEJUDGE_WATCH_DIR", self.watch()),
         ]
     }
