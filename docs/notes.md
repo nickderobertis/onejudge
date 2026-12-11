@@ -65,8 +65,9 @@ inbox only at the moment it commits to presenting it, so a sender that offered i
 (`Notes::offer`) can still withdraw it, and its `wait_until` deadline still
 applies, until then. A note to an uncontrolled turn stays untaken
 until the turn ends; a note whose redirect is refused is handed back
-(`Delivered::release`) and taken again only once the turn ends — and expires in
-that same moment if its deadline has passed. oneharness never delivers the text of
+(`Delivered::release`) and taken again only when it is next offered — at the
+turn's next activity, or once the turn ends — and expires in that same moment if
+its deadline has passed. oneharness never delivers the text of
 a refused redirect later, so the turn that refused it never receives a note that
 has since been withdrawn or has expired.
 
@@ -175,11 +176,25 @@ stands in front of a later note. So, for as long as the turn is live:
 
 Only the turn's end stops the watch — never a queued note, a withdrawal, an
 expiry, or a note it could not present. An `Interrupt` note whose redirect
-oneharness does not confirm (`no_active_turn`, `not_running`, `unsupported`), or one
-too long to frame as a redirect (past oneharness's `MAX_REDIRECT_INPUT_CHARS`), is
-handed back and delivered once the turn ends. It is passed over for the rest of the
-turn and left out of every later redirect's text, since the party never saw it, and
-the watch goes on presenting the notes after it.
+oneharness does not confirm is handed back, left out of every later redirect's
+text, since the party never saw it, and the watch goes on presenting the notes
+after it. What happens to it next depends on whether the refusal can clear within
+the turn:
+
+* refused `no_active_turn` or `not_running` — the aborted turn did not end within
+  oneharness's delivery deadline, or the socket could not be reached at that
+  moment — it is offered again at the turn's next activity (a tool call, its
+  result, or the party's own text), and again after each refusal, until a redirect
+  is confirmed, the note is withdrawn or expires, or the turn ends. A turn that
+  shows no activity is not dialled again. Activity reaches the watch on a worker
+  turn of an observing or streaming run (`Engine::run_observing`,
+  `run_streaming`, and the plan driver's observing entry points); elsewhere a
+  refused note waits for the turn's end;
+* refused `unsupported`, answered without a replacement turn, or too long to frame
+  as a redirect (past oneharness's `MAX_REDIRECT_INPUT_CHARS`) — it is passed over
+  for the rest of the turn.
+
+Either way a note still untaken when the turn ends is delivered then.
 
 ## A note that moves the bar
 

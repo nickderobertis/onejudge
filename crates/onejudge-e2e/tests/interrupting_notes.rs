@@ -462,6 +462,27 @@ fn held_worker_turn(
     markers: impl FnOnce(&std::path::Path) -> String,
     send: impl FnOnce(&Notes, &std::path::Path) -> Result<Accepted, Undelivered> + Send + 'static,
 ) -> HeldRun {
+    held_turn_run(name, control, false, markers, send)
+}
+
+/// [`held_worker_turn`], run through [`Engine::run_observing`] as an embedder
+/// watching the run drives it — the path on which the turn's activity reaches the
+/// watch, and so the one a refused redirect is retried on.
+fn observed_held_worker_turn(
+    name: &str,
+    markers: impl FnOnce(&std::path::Path) -> String,
+    send: impl FnOnce(&Notes, &std::path::Path) -> Result<Accepted, Undelivered> + Send + 'static,
+) -> HeldRun {
+    held_turn_run(name, true, true, markers, send)
+}
+
+fn held_turn_run(
+    name: &str,
+    control: bool,
+    observing: bool,
+    markers: impl FnOnce(&std::path::Path) -> String,
+    send: impl FnOnce(&Notes, &std::path::Path) -> Result<Accepted, Undelivered> + Send + 'static,
+) -> HeldRun {
     let _store = use_private_session_store(name);
     let dir = harness_project(name);
     let held = hold_marker(name);
@@ -473,23 +494,27 @@ fn held_worker_turn(
     });
     let provider = provider(&dir, control);
     let engine = Engine::new(&provider, Settings::new().with_session_name(name)).with_notes(inbox);
-    engine
-        .run(&Conversation::multi_turn(
-            Skill::new(
-                "demo",
-                dir.to_str().unwrap(),
-                format!(
-                    "{}[[worker-log:{}]][[reply:done]]",
-                    markers(&held),
-                    worker_log.display()
-                ),
+    let conversation = Conversation::multi_turn(
+        Skill::new(
+            "demo",
+            dir.to_str().unwrap(),
+            format!(
+                "{}[[worker-log:{}]][[reply:done]]",
+                markers(&held),
+                worker_log.display()
             ),
-            "make the change",
-            SimulatedUser::new("A reviewer. [[evaluate]]")
-                .done_when("the change is made")
-                .max_turns(3),
-        ))
-        .expect("an ordinary run");
+        ),
+        "make the change",
+        SimulatedUser::new("A reviewer. [[evaluate]]")
+            .done_when("the change is made")
+            .max_turns(3),
+    );
+    if observing {
+        engine.run_observing(&conversation, &mut |_| std::ops::ControlFlow::Continue(()))
+    } else {
+        engine.run(&conversation)
+    }
+    .expect("an ordinary run");
     HeldRun {
         answer: sending.join().unwrap(),
         worker: log(&worker_log),
@@ -907,4 +932,272 @@ fn an_interrupt_note_refused_during_a_live_turn_waits_and_does_not_stop_a_later_
         "{handed:?}"
     );
     assert_eq!(handed[2].matches(REFUSED).count(), 1, "{}", handed[2]);
+}
+
+/// How long a journey watches for a redirect that must *not* be attempted: far
+/// longer than the watch takes to dial once it has something to try.
+const QUIET: Duration = Duration::from_millis(500);
+
+/// A held turn's control socket moved aside, and a stand-in listening at its
+/// address that answers every redirect with a refusal the journey names — so a
+/// journey counts each attempt the watch makes, and controls what it is told.
+struct StandIn {
+    listener: std::os::unix::net::UnixListener,
+    socket: std::path::PathBuf,
+    aside: std::path::PathBuf,
+}
+
+impl StandIn {
+    fn install(socket: &std::path::Path) -> Self {
+        assert!(socket.exists(), "the controlled turn opened its socket");
+        let aside = socket.with_extension("aside");
+        std::fs::rename(socket, &aside).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Self {
+            listener,
+            socket: socket.to_path_buf(),
+            aside,
+        }
+    }
+
+    /// Wait up to `within` for the watch to dial, refuse that redirect for
+    /// `reason`, and hand back the request it carried; `None` when nothing dialled.
+    fn refuse_next(
+        &self,
+        within: Duration,
+        reason: oneharness_core::domain::control::ControlReason,
+    ) -> Option<String> {
+        use oneharness_core::domain::control::ControlResponse;
+        self.answer_next(within, &ControlResponse::refused("not now", reason))
+    }
+
+    /// Wait up to `within` for the watch to dial, answer it with `response`, and
+    /// hand back the request it carried; `None` when nothing dialled.
+    fn answer_next(
+        &self,
+        within: Duration,
+        response: &oneharness_core::domain::control::ControlResponse,
+    ) -> Option<String> {
+        use std::io::{BufRead, Write};
+        let deadline = Instant::now() + within;
+        let stream = loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("the stand-in could not accept: {e}"),
+            }
+        };
+        // Accepted sockets inherit the listener's non-blocking mode on macOS.
+        stream.set_nonblocking(false).unwrap();
+        let mut request = String::new();
+        std::io::BufReader::new(&stream)
+            .read_line(&mut request)
+            .unwrap();
+        (&stream).write_all(response.to_line().as_bytes()).unwrap();
+        Some(request)
+    }
+
+    /// Put the turn's real socket back.
+    fn restore(self) {
+        drop(self.listener);
+        std::fs::rename(&self.aside, &self.socket).unwrap();
+    }
+}
+
+/// The `[[worker-pulse:…]]` path for `name`, cleared of an earlier run.
+fn pulse_path(name: &str) -> std::path::PathBuf {
+    let pulse = scratch_path(&format!("{name}.pulse"));
+    for k in 1..=4 {
+        let _ = std::fs::remove_file(pulse_file(&pulse, k));
+    }
+    pulse
+}
+
+fn pulse_file(pulse: &std::path::Path, k: usize) -> std::path::PathBuf {
+    let mut name = pulse.as_os_str().to_owned();
+    name.push(format!(".{k}"));
+    std::path::PathBuf::from(name)
+}
+
+/// Have the held turn show its `k`th activity: one tool call and its result.
+fn pulse(pulse: &std::path::Path, k: usize) {
+    std::fs::write(pulse_file(pulse, k), b"go\n").unwrap();
+}
+
+fn dwell_with_pulses(pulse: &std::path::Path) -> impl FnOnce(&std::path::Path) -> String {
+    let pulse = pulse.to_path_buf();
+    move |held| format!("{}[[worker-pulse:{}]]", dwell(held), pulse.display())
+}
+
+#[test]
+fn an_interrupt_note_refused_for_a_passing_reason_is_retried_at_each_new_activity_until_it_redirects_the_turn(
+) {
+    // While the turn is held, its socket is replaced by a stand-in that refuses
+    // every redirect the way oneharness refuses one whose aborted turn did not
+    // end in time (`not_running`) or that raced a turn boundary
+    // (`no_active_turn`). The note is retried at each new activity of the turn,
+    // and only then; once the real socket is back, the next activity's retry
+    // redirects the same, still-held turn.
+    use oneharness_core::domain::control::ControlReason;
+    let name = "note-retried";
+    let store = use_private_session_store(name);
+    let socket = oneharness_core::domain::control::socket_path(&store, "note-retried-skill")
+        .expect("the store fits a socket address");
+    let pulses = pulse_path(name);
+    let run = observed_held_worker_turn(name, dwell_with_pulses(&pulses), move |notes, held| {
+        await_path(held, "the worker's turn never opened");
+        let stand_in = StandIn::install(&socket);
+        let offer = notes
+            .offer(Note::to(Addressee::Worker, NOTE))
+            .map_err(Undelivered::from)?;
+        let first = stand_in
+            .refuse_next(INTERRUPT_WITHIN, ControlReason::NotRunning)
+            .expect("the note was offered to the live turn");
+        assert!(first.contains(NOTE), "{first}");
+        assert!(
+            stand_in
+                .refuse_next(QUIET, ControlReason::NotRunning)
+                .is_none(),
+            "retried before the turn showed any new activity"
+        );
+        pulse(&pulses, 1);
+        let second = stand_in
+            .refuse_next(INTERRUPT_WITHIN, ControlReason::NoActiveTurn)
+            .expect("a refused note was not retried at the turn's next activity");
+        assert!(second.contains(NOTE), "{second}");
+        assert!(
+            stand_in
+                .refuse_next(QUIET, ControlReason::NotRunning)
+                .is_none(),
+            "retried again before the turn showed any new activity"
+        );
+        stand_in.restore();
+        pulse(&pulses, 2);
+        let answer = offer
+            .wait_until(Instant::now() + INTERRUPT_WITHIN)
+            .map_err(|e| format!("the retried note never redirected the live turn: {e:?}"));
+        let still_held = !release_exists(held);
+        release(held);
+        assert!(still_held, "the hold was released before the redirect");
+        answer.map_err(|e| panic!("{e}"))
+    });
+    // The very turn that was held is the one redirected: it was aborted, never
+    // finished, and its replacement opened with the note — once.
+    assert_redirected_by_the_interrupt(&run);
+    assert_eq!(run.delivered.len(), 1, "{:?}", run.delivered);
+    assert_eq!(run.delivered[0].note.text.as_str(), NOTE);
+}
+
+#[test]
+fn an_interrupt_note_withdrawn_while_it_waits_to_be_retried_is_never_offered_again() {
+    use oneharness_core::domain::control::ControlReason;
+    const WITHDRAWN: &str = "hold off on the migration until the schema review";
+    let name = "note-retry-withdrawn";
+    let store = use_private_session_store(name);
+    let socket =
+        oneharness_core::domain::control::socket_path(&store, "note-retry-withdrawn-skill")
+            .expect("the store fits a socket address");
+    let pulses = pulse_path(name);
+    let run = observed_held_worker_turn(name, dwell_with_pulses(&pulses), move |notes, held| {
+        await_path(held, "the worker's turn never opened");
+        let stand_in = StandIn::install(&socket);
+        let offer = notes
+            .offer(Note::to(Addressee::Worker, WITHDRAWN))
+            .map_err(Undelivered::from)?;
+        stand_in
+            .refuse_next(INTERRUPT_WITHIN, ControlReason::NotRunning)
+            .expect("the note was offered to the live turn");
+        // The watch hands the note back once it has read the refusal; from then
+        // until the turn's next activity it waits untaken, and can be withdrawn.
+        let mut offer = offer;
+        let until = Instant::now() + INTERRUPT_WITHIN;
+        while let Err(taken) = offer.withdraw() {
+            assert!(
+                Instant::now() < until,
+                "a note waiting to be retried could not be taken back"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            offer = taken;
+        }
+        pulse(&pulses, 1);
+        assert!(
+            stand_in
+                .refuse_next(QUIET, ControlReason::NotRunning)
+                .is_none(),
+            "a withdrawn note was offered again"
+        );
+        stand_in.restore();
+        let interrupted = interrupt_while_held(notes, held);
+        release(held);
+        interrupted.map_err(|e| panic!("{e}"))
+    });
+    assert_redirected_by_the_interrupt(&run);
+    assert!(
+        prompts(&run.worker).iter().all(|p| !p.contains(WITHDRAWN)),
+        "{:?}",
+        run.worker
+    );
+    assert_eq!(run.delivered.len(), 1, "{:?}", run.delivered);
+    assert_eq!(run.delivered[0].note.text.as_str(), NOTE);
+}
+
+/// A note whose redirect `response` answered, for a reason nothing within the
+/// turn will change, is not offered again however much the turn does afterwards:
+/// it waits for the turn's end.
+fn not_retried_at_later_activity(
+    name: &str,
+    response: oneharness_core::domain::control::ControlResponse,
+) {
+    let store = use_private_session_store(name);
+    let socket = oneharness_core::domain::control::socket_path(&store, &format!("{name}-skill"))
+        .expect("the store fits a socket address");
+    let pulses = pulse_path(name);
+    let run = observed_held_worker_turn(name, dwell_with_pulses(&pulses), move |notes, held| {
+        await_path(held, "the worker's turn never opened");
+        let stand_in = StandIn::install(&socket);
+        let offer = notes
+            .offer(Note::to(Addressee::Worker, NOTE))
+            .map_err(Undelivered::from)?;
+        stand_in
+            .answer_next(INTERRUPT_WITHIN, &response)
+            .expect("the note was offered to the live turn");
+        for k in 1..=2 {
+            pulse(&pulses, k);
+            assert!(
+                stand_in.answer_next(QUIET, &response).is_none(),
+                "redirected again at activity {k} after {response:?}"
+            );
+        }
+        stand_in.restore();
+        release(held);
+        offer.wait().map_err(Undelivered::from)
+    });
+    assert!(run.worker.contains(&Logged::Finished), "{:?}", run.worker);
+    assert_delivered_at_turn_end(&run);
+}
+
+#[test]
+fn an_interrupt_note_refused_as_unsupported_is_not_retried_at_later_activity() {
+    use oneharness_core::domain::control::{ControlReason, ControlResponse};
+    not_retried_at_later_activity(
+        "note-unsupported-once",
+        ControlResponse::refused("no redirect here", ControlReason::Unsupported),
+    );
+}
+
+#[test]
+fn an_interrupt_note_served_without_a_replacement_turn_is_not_retried_at_later_activity() {
+    // The abort was served but no replacement turn opened with the note: another
+    // attempt would abort the turn again for nothing.
+    use oneharness_core::domain::control::{ControlResponse, ControlShape};
+    not_retried_at_later_activity(
+        "note-served-unredirected",
+        ControlResponse::served(ControlShape::ClaudeControlRequest),
+    );
 }

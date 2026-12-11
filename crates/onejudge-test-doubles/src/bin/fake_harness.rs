@@ -124,6 +124,10 @@
 //!   On a controlled turn the hold watches stdin, and oneharness's interrupt frame
 //!   **aborts** it: the turn answers an empty `result` at once, reads the
 //!   replacement prompt oneharness writes next, and answers that turn instead.
+//! * `[[worker-pulse:PATH]]` (worker turns, streamed) — while the first turn is
+//!   held by `[[worker-dwell:…]]`, emit one `Bash` tool call (`pulse K`) and its
+//!   result each time `PATH.K` appears (`K` = 1, 2, …, in order): activity a
+//!   journey triggers at a moment of its choosing, inside one live turn.
 //! * `[[worker-log:PATH]]` / `[[judge-log:PATH]]` — append one JSON line per
 //!   happening of that party's turns to `PATH`: `{"event":"prompt","text":…}` for
 //!   every prompt it is handed (the replacement turn's too), `{"event":"aborted"}`
@@ -476,7 +480,10 @@ fn main() {
         .windows(2)
         .any(|w| w[0] == "--input-format" && w[1] == "stream-json");
     if let Some(spec) = marker(&prompt, &format!("{party}-dwell")) {
-        let mut aborted = hold(&spec, controlled, log.as_deref());
+        let pulse = marker(&prompt, &format!("{party}-pulse"))
+            .filter(|_| stream)
+            .map(std::path::PathBuf::from);
+        let mut aborted = hold(&spec, controlled, log.as_deref(), pulse.as_deref());
         let mut replaced = 0;
         while let Some(replacement) = aborted.take() {
             // The aborted turn ends first — oneharness writes the replacement
@@ -520,7 +527,7 @@ fn main() {
                 }
             }
             if let Some(spec) = step("redirect-dwell").first() {
-                aborted = hold_on(spec, Some(replacement), log.as_deref());
+                aborted = hold_on(spec, Some(replacement), log.as_deref(), None);
             }
         }
     }
@@ -587,6 +594,7 @@ fn hold(
     spec: &str,
     controlled: bool,
     log: Option<&str>,
+    pulse: Option<&Path>,
 ) -> Option<std::sync::mpsc::Receiver<String>> {
     if dwell_spec(spec).1.exists() {
         return None;
@@ -606,7 +614,7 @@ fn hold(
         });
         receive
     });
-    hold_on(spec, lines, log)
+    hold_on(spec, lines, log, pulse)
 }
 
 /// Hold the turn open reading `lines`, the controlled turn's stdin (already being
@@ -615,6 +623,7 @@ fn hold_on(
     spec: &str,
     lines: Option<std::sync::mpsc::Receiver<String>>,
     log: Option<&str>,
+    pulse: Option<&Path>,
 ) -> Option<std::sync::mpsc::Receiver<String>> {
     let (millis, path) = dwell_spec(spec);
     if path.exists() {
@@ -623,7 +632,21 @@ fn hold_on(
     touch(&path);
     let deadline = Instant::now() + Duration::from_millis(millis);
     let release = release_of(&path);
+    let mut pulses = 0;
     while Instant::now() < deadline && !release.exists() {
+        if let Some(pulse) = pulse {
+            let mut next = pulse.as_os_str().to_owned();
+            next.push(format!(".{}", pulses + 1));
+            if Path::new(&next).exists() {
+                pulses += 1;
+                emit(&format!(
+                    r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"p{pulses}","name":"Bash","input":{{"command":"pulse {pulses}"}}}}]}}}}"#
+                ));
+                emit(&format!(
+                    r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"p{pulses}","content":"ran"}}]}}}}"#
+                ));
+            }
+        }
         let read = lines
             .as_ref()
             .map(|lines| lines.recv_timeout(Duration::from_millis(10)));
