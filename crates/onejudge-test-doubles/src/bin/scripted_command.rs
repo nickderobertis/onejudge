@@ -31,6 +31,7 @@
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 
+use serde::Deserialize;
 use serde_json::json;
 
 fn main() {
@@ -67,6 +68,21 @@ fn request() -> String {
     line.trim_end_matches(['\r', '\n']).to_string()
 }
 
+/// The part of a `docs/protocol.md` request frame this double reads: which
+/// operation it asks for. Every other member is allowed through, as a command
+/// must allow them.
+#[derive(Deserialize)]
+struct Frame {
+    op: String,
+}
+
+/// The operation `line` asks for, refusing a line that is not a request frame.
+fn op(line: &str) -> String {
+    serde_json::from_str::<Frame>(line)
+        .unwrap_or_else(|e| fail(&format!("not a request frame ({e}): {line}")))
+        .op
+}
+
 /// `value` as the one answer line on stdout.
 fn answer(value: &serde_json::Value) {
     let mut out = std::io::stdout().lock();
@@ -99,15 +115,15 @@ fn judge(base: &str, say: &str, mode: &str) {
     drop(log);
     eprintln!("{}", said("stderr"));
 
-    // Matched on the frame's text, as the shell script this replaces matched it.
     let continuing =
         || json!({"completion": false, "message": said("message"), "reason": said("reason")});
     let done = || json!({"completion": true, "reason": said("done-reason")});
-    if request.contains(r#""op":"supervisor""#) {
+    let op = op(&request);
+    if op == "supervisor" {
         let asked = std::fs::read_to_string(&requests)
-            .unwrap_or_default()
+            .unwrap_or_else(|e| fail(&format!("could not read {}: {e}", requests.display())))
             .lines()
-            .filter(|line| line.contains(r#""op":"supervisor""#))
+            .filter(|line| self::op(line) == "supervisor")
             .count();
         let reply = match mode {
             "exit" => {
@@ -126,9 +142,9 @@ fn judge(base: &str, say: &str, mode: &str) {
             Some(words) => println!("{words}"),
             None => answer(&reply),
         }
-    } else if request.contains(r#""op":"judge""#) {
+    } else if op == "judge" {
         answer(&json!({"value": true, "reason": said("verdict-reason")}));
-    } else if request.contains(r#""op":"assess""#) {
+    } else if op == "assess" {
         answer(&json!({"text": said("assessment")}));
     } else {
         answer(&json!({"message": "next", "stop": false}));
@@ -145,7 +161,7 @@ fn mark(marker: &str, program: &str, rest: &[&str]) {
 }
 
 fn take_key(key: &str, reason: &str) {
-    let _request = request();
+    op(&request());
     match std::fs::remove_file(key) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
