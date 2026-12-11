@@ -42,7 +42,7 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["judge", base, say, mode] => judge(base, say, mode),
+        ["judge", base, say, mode] => judge(base, say, Mode::parse(mode)),
         ["mark", marker, program, rest @ ..] => mark(marker, program, rest),
         ["take-key", key, reason] => take_key(key, reason),
         _ => fail(&format!(
@@ -68,16 +68,52 @@ fn request() -> String {
     line.trim_end_matches(['\r', '\n']).to_string()
 }
 
-/// The part of a `docs/protocol.md` request frame this double reads: which
-/// operation it asks for. Every other member is allowed through, as a command
-/// must allow them.
+/// How the command judge answers a `supervisor` request; see the module docs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    ContinueOnce,
+    Complete,
+    Continue,
+    NoInstruction,
+    Exit,
+    Malformed,
+}
+
+impl Mode {
+    fn parse(mode: &str) -> Self {
+        match mode {
+            "continue-once" => Self::ContinueOnce,
+            "complete" => Self::Complete,
+            "continue" => Self::Continue,
+            "no-instruction" => Self::NoInstruction,
+            "exit" => Self::Exit,
+            "malformed" => Self::Malformed,
+            other => fail(&format!("unknown judge mode `{other}`")),
+        }
+    }
+}
+
+/// The operation a `docs/protocol.md` request frame asks for.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Op {
+    Supervisor,
+    Judge,
+    Assess,
+    /// `respond` or `user`, which a judge is never handed.
+    #[serde(other)]
+    Other,
+}
+
+/// The part of a request frame this double reads. Every other member is
+/// allowed through, as a command must allow them.
 #[derive(Deserialize)]
 struct Frame {
-    op: String,
+    op: Op,
 }
 
 /// The operation `line` asks for, refusing a line that is not a request frame.
-fn op(line: &str) -> String {
+fn op(line: &str) -> Op {
     serde_json::from_str::<Frame>(line)
         .unwrap_or_else(|e| fail(&format!("not a request frame ({e}): {line}")))
         .op
@@ -96,7 +132,7 @@ fn write(path: &PathBuf, text: &str) {
         .unwrap_or_else(|e| fail(&format!("could not write {}: {e}", path.display())));
 }
 
-fn judge(base: &str, say: &str, mode: &str) {
+fn judge(base: &str, say: &str, mode: Mode) {
     let file = |suffix: &str| PathBuf::from(format!("{base}.{suffix}"));
     let said = |what: &str| format!("{say}-{what}");
     write(&file("started"), "");
@@ -119,32 +155,31 @@ fn judge(base: &str, say: &str, mode: &str) {
         || json!({"completion": false, "message": said("message"), "reason": said("reason")});
     let done = || json!({"completion": true, "reason": said("done-reason")});
     let op = op(&request);
-    if op == "supervisor" {
+    if op == Op::Supervisor {
         let asked = std::fs::read_to_string(&requests)
             .unwrap_or_else(|e| fail(&format!("could not read {}: {e}", requests.display())))
             .lines()
-            .filter(|line| self::op(line) == "supervisor")
+            .filter(|line| self::op(line) == Op::Supervisor)
             .count();
         let reply = match mode {
-            "exit" => {
+            Mode::Exit => {
                 println!("{}", said("stdout"));
                 std::process::exit(3);
             }
-            "malformed" => json!(said("malformed-answer")),
-            "no-instruction" => json!({"completion": false, "reason": said("settle-reason")}),
-            "continue" => continuing(),
-            "continue-once" if asked <= 1 => continuing(),
-            "continue-once" | "complete" => done(),
-            other => fail(&format!("unknown judge mode `{other}`")),
+            Mode::Malformed => json!(said("malformed-answer")),
+            Mode::NoInstruction => json!({"completion": false, "reason": said("settle-reason")}),
+            Mode::Continue => continuing(),
+            Mode::ContinueOnce if asked <= 1 => continuing(),
+            Mode::ContinueOnce | Mode::Complete => done(),
         };
         // `malformed` is bare words, not a JSON string.
         match reply.as_str() {
             Some(words) => println!("{words}"),
             None => answer(&reply),
         }
-    } else if op == "judge" {
+    } else if op == Op::Judge {
         answer(&json!({"value": true, "reason": said("verdict-reason")}));
-    } else if op == "assess" {
+    } else if op == Op::Assess {
         answer(&json!({"text": said("assessment")}));
     } else {
         answer(&json!({"message": "next", "stop": false}));
