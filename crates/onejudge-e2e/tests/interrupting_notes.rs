@@ -29,6 +29,8 @@ use onemessagebus::Unanswered;
 
 use support::{await_path, scratch_path, use_private_session_store};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 const NOTE: &str = "the reviewer asked for a smaller diff before this lands";
 const CRITERION: &str = "the diff touches only the parser module";
 

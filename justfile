@@ -117,6 +117,11 @@ test-fast *flags:
 test-e2e:
     ONEJUDGE_COVERAGE=0 ./scripts/nx run-many -t test -p onejudge-e2e,onejudge-cli-e2e
 
+# The e2e suites twice under a dispatch host's oneharness history overrides (on,
+# then off): fails when a journey fails or writes into that host's history.
+test-history-isolation:
+    ./scripts/check-history-isolation.sh
+
 # Opt-in live tier: drive a REAL oneharness + harness (never in `check`). See docs/live-tier.md.
 test-live:
     ./scripts/nx run onejudge-live:test

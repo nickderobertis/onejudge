@@ -11,6 +11,8 @@
 use onejudge::{CommandProvider, Conversation, Engine, Settings, Skill, SCHEMA_VERSION};
 use onejudge_test_doubles as doubles;
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 include!("contract_doc/build_report.rs");
 
 /// The body of the one fenced block in `docs/contract.md` opened with `info`.

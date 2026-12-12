@@ -34,6 +34,8 @@ use onejudge_test_doubles::{self as doubles, support};
 
 use support::{await_path, scratch_path};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// A [`CommandProvider`] pointed at the built echo test double.
 fn echo() -> CommandProvider {
     CommandProvider::new(vec![doubles::echo_provider().to_string()]).unwrap()

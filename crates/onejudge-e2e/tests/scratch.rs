@@ -12,6 +12,8 @@ use onejudge_test_doubles::support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 /// The coordination directory and role a [`hold_probe`] child is handed.
 const COORD: &str = "ONEJUDGE_SCRATCH_PROBE_COORD";
 const ROLE: &str = "ONEJUDGE_SCRATCH_PROBE_ROLE";

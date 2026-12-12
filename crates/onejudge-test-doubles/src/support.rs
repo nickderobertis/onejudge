@@ -285,3 +285,34 @@ pub fn process_exists(pid: u32) -> bool {
         .and_then(rustix::process::Pid::from_raw)
         .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
 }
+
+/// The prefix of every variable oneharness reads as a configuration layer.
+pub const ONEHARNESS_ENV_PREFIX: &str = "ONEHARNESS_";
+
+/// Remove every `ONEHARNESS_*` variable this process inherited, so the suites'
+/// journeys run on the configuration their fixtures write and on nothing else.
+///
+/// oneharness reads its environment as the layer above every config file. A
+/// dispatch host exports `ONEHARNESS_HISTORY`, `ONEHARNESS_HISTORY_DIR`,
+/// `ONEHARNESS_HISTORY_POINTER_FILE` and `ONEHARNESS_HISTORY_LABELS`, which
+/// override a fixture's `history` settings — a pointer journey then reads no
+/// pointer — and send every fake session a journey records into that host's real
+/// run history. Every other `ONEHARNESS_*` override decides a journey the same
+/// way, so all of them go; [`crate::DOUBLES_DIR_ENV`] is not one of them and stays.
+///
+/// Called by the hook [`crate::isolate_oneharness_environment!`] installs, never
+/// from a test body: it mutates the process environment, which is only sound
+/// before another thread can read it. A fixture that wants an override sets it
+/// afterwards, on its own process or on the child it spawns.
+pub fn remove_inherited_oneharness_environment() {
+    let inherited: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            key.to_str()
+                .is_some_and(|key| key.starts_with(ONEHARNESS_ENV_PREFIX))
+        })
+        .collect();
+    for key in inherited {
+        std::env::remove_var(key);
+    }
+}

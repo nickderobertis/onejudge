@@ -11,11 +11,9 @@ use onejudge::{
 use onejudge_test_doubles::{self as doubles, support};
 use serde_json::Value;
 
+onejudge_test_doubles::isolate_oneharness_environment!();
+
 fn project(name: &str, history: Option<bool>, fallback: bool) -> PathBuf {
-    // The dispatch host enables history through the environment. These
-    // journeys exercise the side's file config, without writing its pointer.
-    std::env::remove_var("ONEHARNESS_HISTORY");
-    std::env::remove_var("ONEHARNESS_HISTORY_POINTER_FILE");
     let dir = support::scratch_path(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
