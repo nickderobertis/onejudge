@@ -1112,9 +1112,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneharness"
-version = "0.39.1"
+version = "0.40.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "737d03b74b926c428ebdeae2d301e4937c797a068bde225f39709dfbe2f2b1bf"
+checksum = "c7dfab7da7396a367ba4f89041280d177566baf132fa2087e4557d5c37ed29d6"
 dependencies = [
  "clap",
  "libc",
@@ -1126,9 +1126,9 @@ dependencies = [
 
 [[package]]
 name = "oneharness-core"
-version = "0.42.1"
+version = "0.43.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfc07e67b39b9093dda2da92ed9b98302357db40732fcf302b41f838117029f3"
+checksum = "85164bc376abe2e300ce99669751068108bb55a29e361ea6ba82f68ab5735dc9"
 dependencies = [
  "chacha20poly1305",
  "fs2",
