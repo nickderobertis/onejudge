@@ -319,7 +319,7 @@ fn main() {
     if std::env::var_os("ONEJUDGE_FAKE_HARNESS_QUOTA").is_some() {
         if stream {
             emit(
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Rate limit reached: quota exhausted"}]}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Rate limit reached: quota exhausted"}],"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#,
             );
         }
         emit(
