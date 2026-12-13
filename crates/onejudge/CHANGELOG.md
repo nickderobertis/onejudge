@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.2](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.1...onejudge-v0.29.2) - 2026-12-13
+
+### Fixed
+
+- *(deps)* link oneharness-core 0.42.1, which resumes a sealed session across turns ([#308](https://github.com/nickderobertis/onejudge/pull/308))
+
 ## [0.29.1](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.0...onejudge-v0.29.1) - 2026-12-11
 
 ### Fixed
