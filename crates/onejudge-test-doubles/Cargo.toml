@@ -20,7 +20,9 @@ publish = false
 onejudge = { path = "../onejudge" }
 oneharness-core = { workspace = true }
 # Exercise the spawning seam through the released CLI parser and dispatcher.
-oneharness = "=0.37.0"
+# Pinned to the release that requires the workspace's `oneharness-core`, so the
+# lock holds one copy of the core.
+oneharness = "=0.39.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 # `isolate_oneharness_environment!`: a suite's process-start hook, so the

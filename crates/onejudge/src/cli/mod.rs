@@ -77,9 +77,12 @@ const MIN_ONEHARNESS: &str = "0.37.0";
 #[cfg(test)]
 const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.20";
 
-/// The oldest `oneharness-core` this crate may be built against: the release
-/// that parses report schema `0.20`, the one [`MIN_ONEHARNESS`] writes, and the
-/// first with the sealed sandbox. It carries domain export (`Domain::export`,
+/// The oldest `oneharness-core` this crate may be built against: the first
+/// release that resumes a sealed conversation's later turns in their session
+/// (below it a sealed second turn fails "No conversation found"), and one every
+/// engine linking onejudge must share. It parses report schema `0.20`, the one
+/// [`MIN_ONEHARNESS`] writes. From 0.40.0 it has the sealed sandbox and carries
+/// domain export (`Domain::export`,
 /// `ExportRequest`), which the engine linking onejudge needs on the one core
 /// both share.
 /// From 0.38.0 it has confidentiality domains (`io::confidentiality`,
@@ -96,7 +99,7 @@ const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.20";
 /// layered config list and per-run history pointer reader. The manifest requirement is held to it by
 /// the gate below.
 #[cfg(test)]
-const MIN_ONEHARNESS_CORE: &str = "0.40.0";
+const MIN_ONEHARNESS_CORE: &str = "0.42.1";
 
 /// Errors surfaced by the CLI. Config/validation problems are separated from IO
 /// and engine failures so the entrypoint can exit with a fitting code.
