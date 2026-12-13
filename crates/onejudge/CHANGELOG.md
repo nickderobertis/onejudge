@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.3](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.2...onejudge-v0.29.3) - 2026-12-13
+
+### Other
+
+- update Cargo.toml dependencies
+
 ## [0.29.2](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.1...onejudge-v0.29.2) - 2026-12-13
 
 ### Fixed
