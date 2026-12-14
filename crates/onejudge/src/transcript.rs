@@ -90,6 +90,9 @@ pub struct Message {
     pub role: Role,
     /// The turn's text.
     pub content: String,
+    /// Supplied material under evaluation rather than a worker-authored reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judge_input: bool,
     /// The normalized tool events the skill took producing this turn (assistant
     /// turns only, and only when the harness exposed a tool transcript). Empty
     /// otherwise. Surfaced for post-hoc analysis, streamed live, and rendered
@@ -105,6 +108,7 @@ impl Message {
             role: Role::User,
             content: content.into(),
             events: Vec::new(),
+            judge_input: false,
         }
     }
 
@@ -114,6 +118,15 @@ impl Message {
             role: Role::Assistant,
             content: content.into(),
             events: Vec::new(),
+            judge_input: false,
+        }
+    }
+
+    /// Build supplied material for a judge-only transcript.
+    pub fn judge_input(content: impl Into<String>) -> Self {
+        Self {
+            judge_input: true,
+            ..Self::assistant(content)
         }
     }
 
@@ -347,6 +360,18 @@ mod tests {
         // The field is additive: a document written before it existed still reads.
         let older: ToolEvent = serde_json::from_str(r#"{"kind":"tool_call","index":0}"#).unwrap();
         assert_eq!(older.tool_call_id, None);
+    }
+
+    #[test]
+    fn judge_input_round_trips_without_changing_ordinary_messages() {
+        let material = Message::judge_input("Roll back by reverting.");
+        let json = serde_json::to_string(&material).unwrap();
+        assert_eq!(serde_json::from_str::<Message>(&json).unwrap(), material);
+        let ordinary = serde_json::to_string(&Message::assistant("Done.")).unwrap();
+        assert!(!ordinary.contains("judge_input"));
+        let older: Message =
+            serde_json::from_str(r#"{"role":"assistant","content":"Done."}"#).unwrap();
+        assert!(!older.judge_input);
     }
 
     #[test]

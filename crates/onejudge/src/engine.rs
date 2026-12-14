@@ -1717,9 +1717,9 @@ impl<'a> Engine<'a> {
         self.require_skills(conversation)?;
         let required = self.required_skills();
 
-        // The material stands where a worker's reply would, answering the task.
+        // Keep supplied material distinct from a worker-authored reply.
         let mut transcript = Transcript::from_input(&conversation.input);
-        transcript.push(Message::assistant(input.text.clone()));
+        transcript.push(Message::judge_input(input.text.clone()));
         let placed = crate::judge_input::place(input, &conversation.skill.dir)?;
         let turn_index = 1;
         let skill_session = self.agent_session();

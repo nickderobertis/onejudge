@@ -1,9 +1,9 @@
 {
-  "version": "9",
+  "version": "10",
   "description": "onejudge command-provider request frames",
   "schemas": [
     {
-      "id": "agent.onejudge-frame.respond@9",
+      "id": "agent.onejudge-frame.respond@10",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -69,6 +69,10 @@
                 "type": "string",
                 "description": "The turn's text."
               },
+              "judge_input": {
+                "type": "boolean",
+                "description": "Supplied material under evaluation rather than a worker-authored reply."
+              },
               "events": {
                 "type": "array",
                 "items": {
@@ -151,7 +155,7 @@
       }
     },
     {
-      "id": "agent.onejudge-frame.user@9",
+      "id": "agent.onejudge-frame.user@10",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -197,6 +201,10 @@
                 "type": "string",
                 "description": "The turn's text."
               },
+              "judge_input": {
+                "type": "boolean",
+                "description": "Supplied material under evaluation rather than a worker-authored reply."
+              },
               "events": {
                 "type": "array",
                 "items": {
@@ -279,7 +287,7 @@
       }
     },
     {
-      "id": "agent.onejudge-frame.supervisor@9",
+      "id": "agent.onejudge-frame.supervisor@10",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -496,6 +504,10 @@
                 "type": "string",
                 "description": "The turn's text."
               },
+              "judge_input": {
+                "type": "boolean",
+                "description": "Supplied material under evaluation rather than a worker-authored reply."
+              },
               "events": {
                 "type": "array",
                 "items": {
@@ -651,7 +663,7 @@
       }
     },
     {
-      "id": "agent.onejudge-frame.judge@9",
+      "id": "agent.onejudge-frame.judge@10",
       "schema": {
         "oneOf": [
           {
@@ -759,6 +771,10 @@
               "content": {
                 "type": "string",
                 "description": "The turn's text."
+              },
+              "judge_input": {
+                "type": "boolean",
+                "description": "Supplied material under evaluation rather than a worker-authored reply."
               },
               "events": {
                 "type": "array",
@@ -963,7 +979,7 @@
       }
     },
     {
-      "id": "agent.onejudge-frame.assess@9",
+      "id": "agent.onejudge-frame.assess@10",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -1012,6 +1028,10 @@
               "content": {
                 "type": "string",
                 "description": "The turn's text."
+              },
+              "judge_input": {
+                "type": "boolean",
+                "description": "Supplied material under evaluation rather than a worker-authored reply."
               },
               "events": {
                 "type": "array",

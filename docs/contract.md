@@ -9,7 +9,7 @@ and re-export, so onejudge — not its consumers — owns the shape of a judged 
 
 ```jsonc
 {
-  "schema_version": 16,                 // bump on any wire change
+  "schema_version": 17,                 // bump on any wire change
   // "domain" and "sealed_report": present only for a sealed conversation (see below)
   "transcript": {
     "messages": [
@@ -291,6 +291,12 @@ which runs no worker turn, records each skill with no deliveries. The key is
 omitted when the conversation required none, so every such report is unchanged
 beyond its `schema_version`.
 
+## Supplied material under evaluation
+
+**v17** adds an optional `judge_input` marker to transcript messages. Model judges
+render marked messages as `Material under evaluation:`, preserving `Assistant:`
+for worker replies. The marker is omitted on ordinary messages.
+
 ## `domain` and `sealed_report` — a sealed conversation
 
 **v16** added `domain` and `sealed_report`, both omitted for an unsealed
@@ -314,8 +320,8 @@ its records carry pids and no group.
 ## Versioning and the drift gate
 
 The wire form is pinned by a canonical serialized example
-(`crates/onejudge/tests/golden/report.example-v16.json`) and its generated JSON
-Schema (`crates/onejudge/tests/golden/report.schema-v16.json`), both checked by
+(`crates/onejudge/tests/golden/report.example-v17.json`) and its generated JSON
+Schema (`crates/onejudge/tests/golden/report.schema-v17.json`), both checked by
 `tests/contract.rs`. Any change to the serialized shape — a renamed field, a new
 key, a changed default — fails that test, so it can only land as a **deliberate**
 edit that also bumps `SCHEMA_VERSION` and updates both goldens. Downstream SDKs
@@ -342,7 +348,7 @@ named JSON Schema roots:
 - `side_compaction`: one side's outcome as `onejudge compact` prints it, in the
   JSON array of one per configured side ([idle-compact.md](idle-compact.md#the-outcome));
 - `frames`: the command-provider request frames, one per operation, keyed by the
-  id each is registered under — `agent.onejudge-frame.<op>@9` for `respond`,
+  id each is registered under — `agent.onejudge-frame.<op>@10` for `respond`,
   `user`, `supervisor`, `judge` and `assess` (the `agent.` prefix is the
   message-bus namespace, kept for compatibility, not the worker party). They are the declaration of the
   frames, and `sdk_schema::register_frames` registers them in a `onemessagebus`
@@ -397,7 +403,7 @@ attribution for. So `onejudge run --format json` writes a versioned
 
 ```jsonc
 {
-  "schema_version": 16,
+  "schema_version": 17,
   "error": { "message": "run failed: provider error (supervise[command]): …", "kind": "protocol" },
   "telemetry": { /* as above, including `attribution` */ },
   "processes": [ /* what the failed run had already spawned, as below */ ],

@@ -555,6 +555,10 @@
             "$ref": "#/$defs/ToolEvent"
           }
         },
+        "judge_input": {
+          "description": "Supplied material under evaluation rather than a worker-authored reply.",
+          "type": "boolean"
+        },
         "role": {
           "description": "Who produced the turn.",
           "$ref": "#/$defs/Role"

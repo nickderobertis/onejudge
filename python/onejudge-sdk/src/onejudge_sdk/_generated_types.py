@@ -88,6 +88,7 @@ class _MessageRequired(TypedDict):
 
 
 class Message(_MessageRequired, total=False):
+    judge_input: bool
     events: Sequence[ToolEvent]
 
 

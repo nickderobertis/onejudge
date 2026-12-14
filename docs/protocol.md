@@ -17,7 +17,11 @@ report line. See [streaming.md](streaming.md). The two are independent — a
 
 ## Protocol version
 
-**v9** (current) — adds `required_skills` to every judge-side request: the
+**v10** (current) — adds the optional `judge_input` marker to transcript
+messages: supplied material is rendered as `Material under evaluation:` rather
+than `Assistant:`. Ordinary messages omit the marker.
+
+**v9** — adds `required_skills` to every judge-side request: the
 `supervisor` and `assess` requests carry it as a member of their own, a `judge`
 request inside its `evidence` (see [Required skills](#required-skills-v9)). It
 is omitted when the conversation required none, so a v8 command sees a
@@ -43,17 +47,17 @@ it). v1 carried `platform`/`model` on `respond` and `model` on `user`/`judge`.
 ## Schemas
 
 **The schemas are the declaration of the request frames**; the prose and examples
-below describe them. Each frame is registered as `agent.onejudge-frame.<op>@9` —
+below describe them. Each frame is registered as `agent.onejudge-frame.<op>@10` —
 the version is the protocol version — generated from the type `CommandProvider`
 writes it with:
 
 | op | schema id |
 | --- | --- |
-| `respond` | `agent.onejudge-frame.respond@9` |
-| `user` | `agent.onejudge-frame.user@9` |
-| `supervisor` | `agent.onejudge-frame.supervisor@9` |
-| `judge` | `agent.onejudge-frame.judge@9` |
-| `assess` | `agent.onejudge-frame.assess@9` |
+| `respond` | `agent.onejudge-frame.respond@10` |
+| `user` | `agent.onejudge-frame.user@10` |
+| `supervisor` | `agent.onejudge-frame.supervisor@10` |
+| `judge` | `agent.onejudge-frame.judge@10` |
+| `assess` | `agent.onejudge-frame.assess@10` |
 
 The `agent.` prefix of each id is the message-bus namespace, kept for
 compatibility; it does not name the worker party, and frames for every party
@@ -64,7 +68,7 @@ them in a `onemessagebus` registry, and the SDK schema bundle carries them under
 `frames`. The committed schema-link bundle is
 `schemas/judge-seat-frames.json`. Releases publish it at
 `https://raw.githubusercontent.com/nickderobertis/onejudge/v<release>/schemas/judge-seat-frames.json@<protocol>`;
-for v9, consumers pin the URL with `@9`.
+for v10, consumers pin the URL with `@10`.
 
 ## `respond` — run one skill turn
 

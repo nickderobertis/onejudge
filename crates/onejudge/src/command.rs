@@ -4,7 +4,8 @@
 //! drives and any custom provider a consumer writes. The wire contract is
 //! documented in `docs/protocol.md`.
 //!
-//! Protocol **v9** adds `required_skills` to every judge-side request, omitted
+//! Protocol **v10** adds the optional `judge_input` marker to transcript messages,
+//! distinguishing supplied material from worker replies. Protocol **v9** adds `required_skills` to every judge-side request, omitted
 //! when the conversation required none. Protocol **v8** added the classified
 //! worker-turn outcome to every supervisor request. Protocol **v7** adds caller-named `artifacts` to the judge request's `evidence`,
 //! which **v6** introduced. Protocol **v6** added optional evaluator evidence to judge requests. Protocol **v5** adds `notes` to the supervisor request — the role-addressed
@@ -32,7 +33,7 @@ use crate::usage::Usage;
 // --- Wire types (the JSON-lines protocol) ---------------------------------
 //
 // Each request frame is its own type, so under `sdk-schema` it generates the schema
-// it is registered under (`frame_schemas`): `agent.onejudge-frame.<op>@9` (the
+// it is registered under (`frame_schemas`): `agent.onejudge-frame.<op>@10` (the
 // `agent.` prefix is the message-bus namespace, not the worker party), the
 // declaration `docs/protocol.md` names. `deny_unknown_fields` and `default` change
 // nothing onejudge writes; they state what a frame admits.
@@ -40,7 +41,7 @@ use crate::usage::Usage;
 /// The protocol version `docs/protocol.md` calls current, and the version every
 /// registered frame schema carries.
 #[cfg(feature = "sdk-schema")]
-pub(crate) const PROTOCOL_VERSION: u32 = 9;
+pub(crate) const PROTOCOL_VERSION: u32 = 10;
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "sdk-schema", derive(schemars::JsonSchema))]
@@ -264,7 +265,7 @@ enum Request<'a> {
 }
 
 /// Every request frame's schema, with the id it is registered under:
-/// `agent.onejudge-frame.<op>@9`, the frame type's own document with its `op`
+/// `agent.onejudge-frame.<op>@10`, the frame type's own document with its `op`
 /// pinned to the operation's word.
 #[cfg(feature = "sdk-schema")]
 pub(crate) fn frame_schemas() -> Vec<(onemessagebus::SchemaId, schemars::Schema)> {
@@ -869,7 +870,7 @@ mod tests {
             serde_json::json!(["/abs/design.md", resolved])
         );
         let docs = include_str!("../../../docs/protocol.md");
-        assert!(docs.contains("**v9** (current)"));
+        assert!(docs.contains("**v10** (current)"));
         assert!(docs.contains("**v7** added `artifacts`"));
         // The documented request is the wire shape, member for member.
         let snippet = docs
