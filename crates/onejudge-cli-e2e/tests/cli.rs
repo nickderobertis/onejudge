@@ -92,13 +92,13 @@ fn assert_supervisor_frames_validate(frames: &[serde_json::Value]) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("schemas/judge-seat-frames.json");
-    let link: onemessagebus::SchemaLink = format!("file://{}@9", path.display()).parse().unwrap();
+    let link: onemessagebus::SchemaLink = format!("file://{}@10", path.display()).parse().unwrap();
     let resolved = onemessagebus::LinkResolver::new(None)
         .resolve(&link, onemessagebus::Freshness::Window)
         .unwrap();
     let mut registry = onemessagebus::Registry::new();
     resolved.bundle().register_into(&mut registry).unwrap();
-    let id = "agent.onejudge-frame.supervisor@9".parse().unwrap();
+    let id = "agent.onejudge-frame.supervisor@10".parse().unwrap();
     for frame in frames {
         registry.check(&id, frame).unwrap();
     }

@@ -47,10 +47,12 @@ use crate::usage::Usage;
 /// the configuration layer that set it, and the tool events a judge that asked for
 /// them produced deciding; `15` added `required_skills` — each repository skill
 /// the conversation required of its worker, the `SKILL.md` it resolved to, and
-/// the channel oneharness delivered it through on each worker turn.
+/// the channel oneharness delivered it through on each worker turn; `17` added
+/// the optional `judge_input` marker on transcript messages, distinguishing
+/// supplied material from worker-authored replies.
 ///
 /// [`JudgePanel`]: crate::JudgePanel
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// The skip predicate for a field that is always serialized but must not be
 /// *required* of a document being read. Used by [`Report::control`]; see the

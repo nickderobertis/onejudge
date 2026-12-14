@@ -782,7 +782,7 @@
     "type": "object"
   },
   "frames": {
-    "agent.onejudge-frame.assess@9": {
+    "agent.onejudge-frame.assess@10": {
       "$defs": {
         "Message": {
           "description": "A single turn in the conversation.",
@@ -797,6 +797,10 @@
                 "$ref": "#/$defs/ToolEvent"
               },
               "type": "array"
+            },
+            "judge_input": {
+              "description": "Supplied material under evaluation rather than a worker-authored reply.",
+              "type": "boolean"
             },
             "role": {
               "$ref": "#/$defs/Role",
@@ -984,7 +988,7 @@
       "title": "AssessFrame",
       "type": "object"
     },
-    "agent.onejudge-frame.judge@9": {
+    "agent.onejudge-frame.judge@10": {
       "$defs": {
         "EvidencePayload": {
           "additionalProperties": false,
@@ -1037,6 +1041,10 @@
                 "$ref": "#/$defs/ToolEvent"
               },
               "type": "array"
+            },
+            "judge_input": {
+              "description": "Supplied material under evaluation rather than a worker-authored reply.",
+              "type": "boolean"
             },
             "role": {
               "$ref": "#/$defs/Role",
@@ -1293,7 +1301,7 @@
       ],
       "title": "JudgeFrame"
     },
-    "agent.onejudge-frame.respond@9": {
+    "agent.onejudge-frame.respond@10": {
       "$defs": {
         "Message": {
           "description": "A single turn in the conversation.",
@@ -1308,6 +1316,10 @@
                 "$ref": "#/$defs/ToolEvent"
               },
               "type": "array"
+            },
+            "judge_input": {
+              "description": "Supplied material under evaluation rather than a worker-authored reply.",
+              "type": "boolean"
             },
             "role": {
               "$ref": "#/$defs/Role",
@@ -1438,7 +1450,7 @@
       "title": "RespondFrame",
       "type": "object"
     },
-    "agent.onejudge-frame.supervisor@9": {
+    "agent.onejudge-frame.supervisor@10": {
       "$defs": {
         "Addressee": {
           "description": "Who a note is for.\n\nRequired; there is no default, because a note whose addressee is guessed is a\nnote the judge may read as an instruction to itself. One run saw a simulated\nuser compose a four-point \"manager ruling\" in-conversation and instruct the\nworker to post it over the run channel, and the worker complied.",
@@ -1495,6 +1507,10 @@
                 "$ref": "#/$defs/ToolEvent"
               },
               "type": "array"
+            },
+            "judge_input": {
+              "description": "Supplied material under evaluation rather than a worker-authored reply.",
+              "type": "boolean"
             },
             "role": {
               "$ref": "#/$defs/Role",
@@ -1807,7 +1823,7 @@
       "title": "SupervisorFrame",
       "type": "object"
     },
-    "agent.onejudge-frame.user@9": {
+    "agent.onejudge-frame.user@10": {
       "$defs": {
         "Message": {
           "description": "A single turn in the conversation.",
@@ -1822,6 +1838,10 @@
                 "$ref": "#/$defs/ToolEvent"
               },
               "type": "array"
+            },
+            "judge_input": {
+              "description": "Supplied material under evaluation rather than a worker-authored reply.",
+              "type": "boolean"
             },
             "role": {
               "$ref": "#/$defs/Role",
@@ -3128,6 +3148,10 @@
               "$ref": "#/$defs/ToolEvent"
             },
             "type": "array"
+          },
+          "judge_input": {
+            "description": "Supplied material under evaluation rather than a worker-authored reply.",
+            "type": "boolean"
           },
           "role": {
             "$ref": "#/$defs/Role",

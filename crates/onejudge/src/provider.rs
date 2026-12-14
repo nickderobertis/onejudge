@@ -811,7 +811,11 @@ pub fn render_transcript(messages: &[Message], include_events: bool) -> String {
         if i > 0 {
             out.push('\n');
         }
-        out.push_str(m.role.label());
+        out.push_str(if m.judge_input {
+            "Material under evaluation"
+        } else {
+            m.role.label()
+        });
         out.push_str(": ");
         out.push_str(&m.content);
         if include_events && !m.events.is_empty() {

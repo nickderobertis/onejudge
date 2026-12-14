@@ -3,8 +3,8 @@
 //! agent side run at all (`Engine::judge_only`, `Plan::with_judge_input` under the
 //! `cli` feature, `onejudge run --judge-only`). See `docs/cli.md`.
 //!
-//! A model judge reads the text from its prompt, where it stands as the reply to
-//! the run's task. A judge whose verdict is a run over files — an `llmlint` judge
+//! A model judge reads the text from its prompt, labelled as material under
+//! evaluation against the run's task. A judge whose verdict is a run over files — an `llmlint` judge
 //! — needs the text *on disk* and inside the directory it lints from, because a
 //! file outside that root matches none of its globs and would pass vacuously. So
 //! the engine places it: a file under the worktree that still holds the text read

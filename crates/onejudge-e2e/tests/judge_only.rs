@@ -198,6 +198,9 @@ fn a_panel_of_two_judges_judges_in_memory_material_once_with_no_agent_side() {
     let normal = run_plan(sandbox.plan("pass", "pass"), Format::Json, &mut |_| {}).unwrap();
     assert!(!sandbox.prompts("worker").is_empty(), "the worker ran");
     assert_eq!(exit_code(&normal), 0);
+    for who in ["alpha", "beta"] {
+        assert!(judged(&sandbox, who)[0].contains("Assistant: "));
+    }
 
     let first =
         "# Rollout plan\n1. Deploy to canary.\n2. Roll back by reverting the release tag.\n";
@@ -209,6 +212,12 @@ fn a_panel_of_two_judges_judges_in_memory_material_once_with_no_agent_side() {
     for who in ["alpha", "beta"] {
         let prompts = judged(&sandbox, who);
         assert_eq!(prompts.len(), 1, "{who}: {prompts:?}");
+        assert!(
+            prompts[0].contains(&format!("Material under evaluation: {first}")),
+            "{who}: {}",
+            prompts[0]
+        );
+        assert!(!prompts[0].contains("Assistant: "), "{who}: {}", prompts[0]);
         for needle in [first.trim_end(), PERSONA, DONE_WHEN] {
             assert!(prompts[0].contains(needle), "{who} lacks {needle:?}");
         }
@@ -269,6 +278,11 @@ fn the_judge_whose_answer_fails_fails_the_run_and_is_named() {
     assert_eq!(verdict.verdict.value, JudgeValue::Bool(false));
     assert!(verdict.verdict.reason.contains(finding), "{verdict:?}");
     assert!(verdict.verdict.reason.contains("beta"), "{verdict:?}");
+    for who in ["alpha", "beta"] {
+        let prompts = judged(&sandbox, who);
+        assert!(prompts[0].contains("Material under evaluation: # Rollout plan"));
+        assert!(!prompts[0].contains("Assistant: "), "{who}: {}", prompts[0]);
+    }
     let handed_back = report.transcript.messages.last().unwrap();
     assert_eq!(handed_back.role, Role::User);
     assert!(handed_back.content.contains(finding));

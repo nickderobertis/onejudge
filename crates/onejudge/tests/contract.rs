@@ -298,19 +298,19 @@ fn canonical_report() -> Report {
     report
 }
 
-const EXAMPLE_GOLDEN: &str = include_str!("golden/report.example-v16.json");
+const EXAMPLE_GOLDEN: &str = include_str!("golden/report.example-v17.json");
 #[cfg(feature = "sdk-schema")]
-const SCHEMA_GOLDEN: &str = include_str!("golden/report.schema-v16.json");
+const SCHEMA_GOLDEN: &str = include_str!("golden/report.schema-v17.json");
 
 #[test]
-fn report_matches_the_golden_example_v16() {
-    assert_eq!(SCHEMA_VERSION, 16, "golden is for schema v16");
+fn report_matches_the_golden_example_v17() {
+    assert_eq!(SCHEMA_VERSION, 17, "golden is for schema v17");
     let actual = serde_json::to_string_pretty(&canonical_report()).unwrap();
     assert_eq!(
         actual.trim(),
         EXAMPLE_GOLDEN.trim(),
         "the Report wire form changed. If this is intentional, bump SCHEMA_VERSION \
-         and update the v16 contract goldens. Actual serialization:\n{actual}"
+         and update the v17 contract goldens. Actual serialization:\n{actual}"
     );
 }
 
@@ -356,7 +356,7 @@ fn the_contract_doc_states_the_version_this_build_stamps() {
 
 #[cfg(feature = "sdk-schema")]
 #[test]
-fn generated_report_schema_matches_the_schema_v16_golden() {
+fn generated_report_schema_matches_the_schema_v17_golden() {
     let actual = serde_json::to_value(onejudge::sdk_schema::bundle().report).unwrap();
     let golden: serde_json::Value = serde_json::from_str(SCHEMA_GOLDEN).unwrap();
     assert_eq!(
