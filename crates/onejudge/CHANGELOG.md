@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.3...onejudge-v0.30.0) - 2026-12-14
+
+### Fixed
+
+- *(judge)* present judge input as the material under evaluation, not an assistant reply ([#315](https://github.com/nickderobertis/onejudge/pull/315))
+
 ## [0.29.3](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.2...onejudge-v0.29.3) - 2026-12-13
 
 ### Other
