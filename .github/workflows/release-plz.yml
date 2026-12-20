@@ -22,6 +22,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Not only release-plz, which bypasses gh: its action reads the token's user with gh.
+      - uses: nickderobertis/onevcs/actions/github-usage@v0.76.1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -46,6 +48,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      - uses: nickderobertis/onevcs/actions/github-usage@v0.76.1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
