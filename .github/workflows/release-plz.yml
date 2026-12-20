@@ -23,6 +23,8 @@ jobs:
       contents: write
     steps:
       # Not only release-plz, which bypasses gh: its action reads the token's user with gh.
+      # No test here: onevcs's `actions/github-usage/test/action.test.mjs` proves the recording at
+      # this release, and an integration test would spend the account's token on a real runner.
       - uses: nickderobertis/onevcs/actions/github-usage@v0.76.1
       - uses: actions/checkout@v4
         with:
@@ -48,6 +50,8 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # No test here: onevcs's `actions/github-usage/test/action.test.mjs` proves the recording at
+      # this release, and an integration test would spend the account's token on a real runner.
       - uses: nickderobertis/onevcs/actions/github-usage@v0.76.1
       - uses: actions/checkout@v4
         with:
