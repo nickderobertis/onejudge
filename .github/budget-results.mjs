@@ -27,7 +27,7 @@ const FIXTURE_DIRS = [
 ];
 const REQUIRED_CONTEXTS_SOURCE = "crates/onejudge-repo/tests/workflows.rs";
 
-const tracked = (root) =>
+const unignored = (root) =>
   execFileSync(
     "git",
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -38,7 +38,7 @@ const tracked = (root) =>
 
 // Everything the audit reads, as plain data, so a test can plant a break in a copy.
 export function loadBudgetWiring(root) {
-  const files = tracked(root);
+  const files = unignored(root);
   const read = (path) => readFileSync(join(root, path), "utf8");
   const budgetsFiles = Object.fromEntries(
     files
