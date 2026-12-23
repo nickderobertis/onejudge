@@ -19,8 +19,9 @@
       "command": "just _sh-lint pool-maintenance pool-maintenance"
     },
     "budgets-release": {
-      "command": "bunx onebudgetspec check pool-maintenance/budgets.yaml --label host",
-      "cache": false
+      "command": "bunx onebudgetspec check pool-maintenance/budgets.yaml --label host --save-results budget-reports/pool-maintenance.json",
+      "cache": false,
+      "outputs": ["{workspaceRoot}/budget-reports/pool-maintenance.json"]
     }
   }
 }

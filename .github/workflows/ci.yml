@@ -64,6 +64,42 @@ jobs:
         env:
           NX_SHOW_OUTPUT: "1"
         run: ./scripts/nx run pool-maintenance:budgets-release --outputStyle=static
+      # Whatever the gate or a budget said, so budget-results collects a failed
+      # check's figures too. A run that measured nothing uploads nothing, and
+      # budget-results names those budgets as not measured.
+      - name: Upload budget reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: budget-check-results-check
+          path: budget-reports/
+          if-no-files-found: ignore
+
+  # Collects what `check` saved into the budget history and the pull request's
+  # budget comment. Collect-only: it runs no budget command and fails on none,
+  # so it is no required check. Pushes to main collect in budget-history.yml,
+  # because this workflow cancels a push's run when the next push arrives.
+  budget-results:
+    needs: [check]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    # One comment writer per pull request: the host has no atomic comment create.
+    concurrency:
+      group: budget-report-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # onevcs proves each saved base commit's ancestry
+      - uses: nickderobertis/onebudgetspec-github-action@v0.5.0
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*
 
   # Portability: the affected Rust suites (no coverage/audit) on macOS and
   # Windows, so the engine and its real-subprocess e2e are proven cross-platform —

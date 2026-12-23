@@ -35,6 +35,14 @@ commands report measurements only; check-budgets exits 1 on any SDK error/over
 verdict and prints its diagnostic on stderr. No command publishes on failed
 verification. Python commands use argparse's exit 2 for malformed CLI syntax.
 
+Every budget CI measures saves its report under `budget-reports/`, whatever the
+verdict, and `check` uploads it with `if: always()` as
+`budget-check-results-check`. The collect-only `budget-results` job reads those
+uploads on each pull request (ci.yml) and on each push to main
+(budget-history.yml). `budget-results.yaml` lists every budgets file with its
+command, report and uploading job, or why CI does not measure it;
+`budget-results.mjs` holds that list to the tree in the policy test.
+
 The GitHub client’s offline drift gate uses `pypi/github-contract.json`, a
 projection of the pinned official OpenAPI schema recorded there. To refresh it,
 obtain that document at the intended commit and run

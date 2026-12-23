@@ -13,6 +13,7 @@ import {
 } from "../workflow-graph.mjs";
 
 import { recordingMeasures, TELEMETRY_SCHEMA_VERSION } from "../telemetry.mjs";
+import { loadBudgetWiring, budgetWiringProblems } from "../budget-results.mjs";
 
 const root = resolve(".");
 const scratchRoot =
@@ -876,5 +877,167 @@ test("removing a required version never authorizes a release-only PR", () => {
     }
   } finally {
     rmSync(h.dir, { recursive: true, force: true });
+  }
+});
+
+test("every budget is listed, saved and uploaded, and budget-results collects them on every PR and main push", () => {
+  assert.deepEqual(budgetWiringProblems(loadBudgetWiring(root)), []);
+});
+
+test("the budget-results wiring check refuses each planted break", () => {
+  const tree = loadBudgetWiring(root);
+  const ci = (repo) => repo.workflows["ci.yml"];
+  const history = (repo) => repo.workflows["budget-history.yml"];
+  const checkSteps = (repo) => ci(repo).jobs.check.steps;
+  const upload = (repo) =>
+    checkSteps(repo).find((s) => s.with?.name === "budget-check-results-check");
+  const collect = (repo, w) =>
+    w(repo).jobs["budget-results"].steps.find((s) =>
+      String(s.uses).startsWith("nickderobertis/onebudgetspec-github-action@"),
+    );
+  const planted = {
+    "budgets file X is missing": [
+      (r) => {
+        r.budgetsFiles["crates/x/budgets.yaml"] = { budgets: [{ id: "x" }] };
+      },
+      "budgets file crates/x/budgets.yaml is missing from the list",
+    ],
+    "budget missing": [
+      (r) => r.budgetsFiles[".github/budgets.yaml"].budgets.push({ id: "new" }),
+      "budget new is missing from the list",
+    ],
+    "listed file gone": [
+      (r) => delete r.budgetsFiles["pool-maintenance/budgets.yaml"],
+      "the list names pool-maintenance/budgets.yaml, which is no budgets file here",
+    ],
+    "CLI command stops saving": [
+      (r) => {
+        const t = r.projects["pool-maintenance"].targets["budgets-release"];
+        t.command = t.command.replace(/ --save-results \S+/, "");
+      },
+      "pool-maintenance:budgets-release no longer saves its report",
+    ],
+    "Nx command stops passing --save-results": [
+      (r) => {
+        const t = r.projects["github-workflows"].targets.budgets;
+        t.command = "node .github/check-budgets.mjs";
+      },
+      "github-workflows:budgets no longer saves its report",
+    ],
+    "script stops handing it to the SDK": [
+      (r) => {
+        r.sources[".github/check-budgets.mjs"] = r.sources[
+          ".github/check-budgets.mjs"
+        ].replaceAll("saveResults", "ignored");
+      },
+      ".github/check-budgets.mjs no longer saves its report",
+    ],
+    "cached target without its report in outputs": [
+      (r) => {
+        const t = r.projects["pool-maintenance"].targets["budgets-release"];
+        t.cache = true;
+        delete t.outputs;
+      },
+      "Nx caches pool-maintenance:budgets-release but its outputs do not name budget-reports/pool-maintenance.json",
+    ],
+    "cached by targetDefaults without outputs": [
+      (r) => {
+        const t = r.projects["github-workflows"].targets.budgets;
+        delete t.cache;
+        t.outputs = ["{workspaceRoot}/.github/.telemetry"];
+      },
+      "Nx caches github-workflows:budgets but its outputs do not name",
+    ],
+    "upload missing": [
+      (r) => {
+        const steps = checkSteps(r);
+        steps.splice(steps.indexOf(upload(r)), 1);
+      },
+      "check has no upload of budget-reports/github-workflows.json as budget-check-results-check",
+    ],
+    "upload skipped after failure": [
+      (r) => delete upload(r).if,
+      "the upload of budget-check-results-check is skipped after a failure",
+    ],
+    "upload only on success": [
+      (r) => (upload(r).if = "success()"),
+      "is skipped after a failure",
+    ],
+    "upload before the measurement": [
+      (r) => {
+        const steps = checkSteps(r);
+        steps.unshift(...steps.splice(steps.indexOf(upload(r)), 1));
+      },
+      "budget-check-results-check is uploaded before",
+    ],
+    "measuring step no longer runs": [
+      (r) => (r.justfile = r.justfile.replace("nx run github-workflows:budgets", "true")),
+      "`just check` in check does not run github-workflows:budgets",
+    ],
+    "collector skipped after a failed check": [
+      (r) => (ci(r).jobs["budget-results"].if = "github.event_name == 'pull_request'"),
+      "budget-results is skipped on a pull request whose check ended failure",
+    ],
+    "collector not after the uploading job": [
+      (r) => (ci(r).jobs["budget-results"].needs = []),
+      "budget-results must run after check, which uploads",
+    ],
+    "collector filtered to some pull requests": [
+      (r) => (ci(r).on.pull_request = { paths: ["crates/**"] }),
+      "a pull_request filter would skip budget-results",
+    ],
+    "collector runs a budget command": [
+      (r) => ci(r).jobs["budget-results"].steps.push({ run: "just budgets" }),
+      "ci.yml:budget-results: it is collect-only, so no step may run a command",
+    ],
+    "collector not collect-only": [
+      (r) => delete collect(r, history).with["collect-only"],
+      "budget-history.yml:budget-results: it must set collect-only: true",
+    ],
+    "collector widened permissions": [
+      (r) => (ci(r).jobs["budget-results"].permissions.contents = "write"),
+      "ci.yml:budget-results: its permissions must be exactly",
+    ],
+    "collector misses an upload": [
+      (r) => (collect(r, ci).with["saved-results-artifacts"] = "budget-check-results-test"),
+      "does not read budget-check-results-check",
+    ],
+    "a required check waits for it": [
+      (r) => (ci(r).jobs.package.needs = ["budget-results"]),
+      "ci.yml:package waits for budget-results",
+    ],
+    "it becomes a required check": [
+      (r) => r.requiredContexts.push("budget-results"),
+      "ci.yml:budget-results is a required check",
+    ],
+    "two pushes share a workflow group": [
+      (r) => (history(r).concurrency.group = "budget-history-${{ github.ref }}"),
+      "budget-history.yml: two pushes share the concurrency group",
+    ],
+    "two pushes share a job group": [
+      (r) => (history(r).jobs["budget-results"].concurrency.group = "budget-report"),
+      "budget-history.yml:budget-results: two pushes share the concurrency group",
+    ],
+    "a push cancels the previous one": [
+      (r) => (history(r).concurrency["cancel-in-progress"] = true),
+      "budget-history.yml: its concurrency must set cancel-in-progress: false",
+    ],
+    "push collector waits on another job": [
+      (r) => (history(r).jobs["budget-results"].needs = ["check"]),
+      "must neither wait on nor be gated by anything",
+    ],
+    "push collector not on every push to main": [
+      (r) => (history(r).on = { push: { branches: ["main"], paths: ["src/**"] } }),
+      "budget-history.yml must run on every push to main and nothing else",
+    ],
+  };
+  for (const [name, [plant, expected]] of Object.entries(planted)) {
+    const repo = structuredClone(tree);
+    plant(repo);
+    const problems = budgetWiringProblems(repo);
+    assert.ok(
+      problems.some((p) => p.includes(expected)),
+      `${name}: expected a problem containing ${JSON.stringify(expected)}, got ${JSON.stringify(problems)}`,
+    );
   }
 });

@@ -1,0 +1,26 @@
+# Every budgets file in this repository, and how CI saves its budgets' results
+# for the budget-results job. .github/tests/policy.test.mjs holds this list to
+# the budgets files, the Nx targets and the workflows (budget-results.mjs).
+#
+# A measured file names its Nx target (whose command saves `report`), the
+# workflow step that runs it, and the job and artifact that upload the report.
+# A file CI does not measure names why under `not_measured` instead.
+files:
+  .github/budgets.yaml:
+    budgets: [onejudge-macos-jobs-per-run, onejudge-macos-runs-per-change]
+    target: github-workflows:budgets
+    report: budget-reports/github-workflows.json
+    workflow: ci.yml
+    job: check
+    # The gate recipe runs this target whenever github-workflows is affected.
+    step: just check
+    artifact: budget-check-results-check
+  pool-maintenance/budgets.yaml:
+    budgets: [onejudge-pool-maintenance-seconds]
+    target: pool-maintenance:budgets-release
+    report: budget-reports/pool-maintenance.json
+    workflow: ci.yml
+    job: check
+    # Only on the release pull request: it builds the workspace twice.
+    step: ./scripts/nx run pool-maintenance:budgets-release
+    artifact: budget-check-results-check
