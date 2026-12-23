@@ -18,9 +18,10 @@
       "command": "node .github/check-syntax.mjs && just _actionlint"
     },
     "budgets": {
-      "command": "node .github/check-budgets.mjs",
+      "command": "node .github/check-budgets.mjs --save-results budget-reports/github-workflows.json",
       "dependsOn": ["test"],
-      "cache": false
+      "cache": false,
+      "outputs": ["{workspaceRoot}/budget-reports/github-workflows.json"]
     }
   },
   "implicitDependencies": ["onejudge-pypi"]
