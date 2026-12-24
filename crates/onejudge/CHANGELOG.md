@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.30.0...onejudge-v0.31.0) - 2026-12-24
+
+### Added
+
+- *(judge)* [**breaking**] attach every image a judge evaluates, labelled with its path ([#323](https://github.com/nickderobertis/onejudge/pull/323))
+
 ## [0.30.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.29.3...onejudge-v0.30.0) - 2026-12-14
 
 ### Fixed
