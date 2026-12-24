@@ -170,12 +170,11 @@ impl Journey {
             command.env(key, value);
         }
         let mut child = command.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        // A run refused for its arguments may exit before it is written to.
+        match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            written => written.unwrap(),
+        }
         let output = child.wait_with_output().unwrap();
         Ran {
             code: output.status.code(),
@@ -626,4 +625,333 @@ fn material_judged_with_no_task_configured_answers_the_default_task() {
     let normal = journey.run(&["taskless.yaml"], "");
     assert_eq!(normal.code, Some(2));
     assert!(normal.stderr.contains("no task given"), "{}", normal.stderr);
+}
+
+/// Judge `plan.md` with only the `reviewer` harness judge, reached through the
+/// spawned `bin`, over a worktree that is a Git repository whose first commit
+/// holds everything written to it so far.
+fn image_journey(name: &str, bin: &str, write: impl Fn(&Path)) -> Journey {
+    let journey = Journey::new(name);
+    std::fs::write(journey.worktree.join("plan.md"), "# Rollout plan\n").unwrap();
+    std::fs::write(journey.worktree.join(".gitignore"), "/ignored/\n").unwrap();
+    std::fs::create_dir_all(journey.worktree.join("ignored")).unwrap();
+    write(&journey.worktree);
+    std::fs::write(
+        journey.worktree.join("onejudge.yaml"),
+        format!(
+            "provider:\n  kind: split\n  skill:\n    kind: oneharness\n    worker_config: {:?}\n  \
+             judges:\n    - label: reviewer\n      kind: oneharness\n      bin: {bin:?}\n      \
+             control: true\n      judge_config: {:?}\n\
+             task: Write the rollout plan for the payments service.\nsession: judge-only-images\n\
+             user:\n  persona: {PERSONA:?}\n  done_when: {DONE_WHEN:?}\n",
+            journey.path("worker.toml"),
+            journey.path("reviewer.toml"),
+        ),
+    )
+    .unwrap();
+    support::git(&journey.worktree, &["init", "-q"]);
+    support::git(&journey.worktree, &["add", "."]);
+    support::git(&journey.worktree, &["commit", "-q", "-m", "base"]);
+    journey
+}
+
+impl Journey {
+    /// Judge `plan.md` once, naming `artifacts` to the judge.
+    fn judge_plan(&self, artifacts: &[String], env: &[(&str, &str)]) -> Ran {
+        let mut args = vec!["onejudge.yaml", "--judge-only", "--judge-input", "plan.md"];
+        for artifact in artifacts {
+            args.extend(["--artifact", artifact]);
+        }
+        self.run_with(&args, "", env)
+    }
+
+    /// The images the harness judge's one turn received.
+    fn received(&self) -> Vec<serde_json::Value> {
+        let turns = self.lines("reviewer");
+        assert_eq!(turns.len(), 1, "the harness judge decided once");
+        turns[0]["images"].as_array().unwrap().clone()
+    }
+
+    /// The absolute path of `name` under the worktree.
+    fn file(&self, name: &str) -> PathBuf {
+        name.split('/')
+            .fold(self.worktree.clone(), |at, part| at.join(part))
+    }
+
+    /// `names` as the stand-in receives them: each file's parts as oneharness cuts
+    /// them — its own bytes when it fits whole — labelled with its resolved path.
+    fn delivered(&self, names: &[String]) -> Vec<serde_json::Value> {
+        use oneharness_core::domain::lean::{base64_encode, cut_image, image_capacity, ImageInput};
+        let capacity = image_capacity("claude-code");
+        names
+            .iter()
+            .flat_map(|name| {
+                let file = self.file(name);
+                let path = file.to_str().unwrap();
+                let image =
+                    ImageInput::from_bytes(path, path, &std::fs::read(&file).unwrap()).unwrap();
+                cut_image(&image, capacity.as_ref()).unwrap()
+            })
+            .map(|part| {
+                serde_json::json!({
+                    "label": part.label(),
+                    "media_type": part.format().media_type(),
+                    "data": base64_encode(part.bytes()),
+                })
+            })
+            .collect()
+    }
+}
+
+/// A blank PNG one pixel wide and `height` tall.
+fn tall_png(height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&vec![0; height as usize])
+        .unwrap();
+    bytes
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_string()).collect()
+}
+
+/// Each image named as an artifact reaches the provider once, in the order named
+/// and labelled with its resolved path; a directory's image and a file that is an
+/// image only by its name do not. The listing says which lines are attached.
+#[test]
+fn image_artifacts_reach_the_judge_as_images_in_the_order_named() {
+    let journey = image_journey("judge-only-images", doubles::oneharness_cli(), |worktree| {
+        std::fs::create_dir_all(worktree.join("captures")).unwrap();
+        std::fs::write(worktree.join("captures/listed.png"), support::png("listed")).unwrap();
+        std::fs::write(worktree.join("after.png"), support::png("after")).unwrap();
+        // Named as anything, an image is one by its content.
+        std::fs::write(worktree.join("before.capture"), support::png("before")).unwrap();
+        std::fs::write(worktree.join("notes.png"), "not an image\n").unwrap();
+    });
+    let before = journey.file("before.capture").display().to_string();
+    let artifacts = [
+        "before.capture".to_string(),
+        "after.png".to_string(),
+        before.clone(),
+        "captures".to_string(),
+        "notes.png".to_string(),
+    ];
+    let ran = journey.judge_plan(&artifacts, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        journey.received(),
+        journey.delivered(&names(&["before.capture", "after.png"]))
+    );
+
+    let turn = &journey.lines("reviewer")[0];
+    let prompt = turn["handed"].as_str().unwrap();
+    let listing: Vec<&str> = prompt
+        .lines()
+        .skip_while(|line| *line != "ARTIFACTS TO READ DIRECTLY")
+        .skip(2)
+        .take_while(|line| !line.is_empty())
+        .collect();
+    let attached = |path: &Path| {
+        format!(
+            "  - {} (attached as an image labelled with this path)",
+            path.display()
+        )
+    };
+    let listed = |name: &str| Path::new(".").join(name).display().to_string();
+    assert_eq!(
+        listing,
+        [
+            attached(Path::new(&before)),
+            attached(&journey.file("after.png")),
+            attached(Path::new(&before)),
+            format!(
+                "  - {} (directory; its files, newest-modified first):",
+                listed("captures")
+            ),
+            format!(
+                "    - {}",
+                Path::new(&listed("captures")).join("listed.png").display()
+            ),
+            format!("  - {}", listed("notes.png")),
+        ]
+    );
+    // The judge asked for control, which a turn with images cannot have: it is
+    // judged all the same, and the report says why there is no lever.
+    #[cfg(unix)]
+    {
+        let report: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+        assert_eq!(report["supervisor_control"], serde_json::Value::Null);
+        let why = report["supervisor_control_unavailable"].as_str().unwrap();
+        assert!(why.contains("carries images"), "{why}");
+    }
+}
+
+/// The images the worktree's change adds and modifies follow the artifacts; an
+/// unchanged image, an ignored one and a deleted one are not attached.
+#[test]
+fn the_images_a_change_adds_and_modifies_follow_the_artifacts() {
+    let journey = image_journey(
+        "judge-only-changed-images",
+        doubles::oneharness_cli(),
+        |worktree| {
+            for image in ["changed", "deleted", "unchanged", "ignored/hidden"] {
+                std::fs::write(worktree.join(format!("{image}.png")), support::png(image)).unwrap();
+            }
+        },
+    );
+    std::fs::write(journey.file("added.png"), support::png("added")).unwrap();
+    std::fs::write(journey.file("changed.png"), support::png("changed since")).unwrap();
+    std::fs::remove_file(journey.file("deleted.png")).unwrap();
+
+    let ran = journey.judge_plan(&names(&["unchanged.png"]), &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        journey.received(),
+        journey.delivered(&names(&["unchanged.png", "added.png", "changed.png"]))
+    );
+
+    // An artifact the change also touches is attached once, where it was named.
+    let ran = journey.judge_plan(&names(&["changed.png"]), &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        journey.received(),
+        journey.delivered(&names(&["changed.png", "added.png"]))
+    );
+}
+
+/// Offered more images than its chain carries in one turn, a judge is handed the
+/// named ones and then the change's up to the cap, and told by path of each one
+/// left out; named images that alone do not fit fail the turn before any harness
+/// runs. The cap is oneharness's own, asked of it here as onejudge asks, and
+/// counts the parts an image is cut into: one tall image takes most of it, so the
+/// journey fits the 32,767 characters Windows gives a command line.
+#[test]
+fn a_chain_that_cannot_carry_every_image_is_told_which_were_left_out() {
+    use oneharness_core::domain::lean::{image_capacity, image_regions};
+    let capacity = image_capacity("claude-code").unwrap();
+    let cap = capacity.per_turn.cap();
+    let parts = |height: u32| image_regions(1, height, Some(&capacity)).len();
+    let height = (1..)
+        .map(|sheets| sheets * capacity.max_height)
+        .find(|height| parts(*height) + 8 >= cap)
+        .unwrap();
+    let journey = image_journey(
+        "judge-only-image-cap",
+        doubles::oneharness_cli(),
+        |worktree| {
+            std::fs::write(worktree.join("named-tall.png"), tall_png(height)).unwrap();
+            std::fs::write(worktree.join("named-small.png"), support::png("small")).unwrap();
+        },
+    );
+    let named = names(&["named-tall.png", "named-small.png"]);
+    let room = cap - parts(height) - 1;
+    assert!(room > 0, "the change has room for some of its images");
+    // Three more than fit once the two named ones are in.
+    let changed: Vec<String> = (0..room + 3).map(|n| format!("shot-{n:04}.png")).collect();
+    for image in &changed {
+        std::fs::write(journey.file(image), support::png(image)).unwrap();
+    }
+    let ran = journey.judge_plan(&named, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let (fitting, omitted) = changed.split_at(room);
+    let expected = journey.delivered(&[&named[..], fitting].concat());
+    assert_eq!(expected.len(), cap);
+    assert!(
+        journey.received() == expected,
+        "the named images and the first {} changed ones, in order",
+        fitting.len()
+    );
+    let turn = &journey.lines("reviewer")[0];
+    let listed: Vec<&str> = turn["handed"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .skip_while(|line| *line != "IMAGES NOT ATTACHED")
+        .skip(2)
+        .take_while(|line| !line.is_empty())
+        .collect();
+    let left_out: Vec<String> = omitted
+        .iter()
+        .map(|name| format!("  - {} (not attached)", journey.file(name).display()))
+        .collect();
+    assert_eq!(left_out.len(), 3);
+    assert_eq!(listed, left_out);
+
+    let every = [&named[..], &changed[..]].concat();
+    let ran = journey.judge_plan(&every, &[]);
+    assert_eq!(ran.code, Some(2), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains(&format!("{} images are named", every.len()))
+            && ran.stderr.contains(&format!("at most {cap} images")),
+        "{}",
+        ran.stderr
+    );
+    assert!(journey.lines("reviewer").is_empty(), "no harness was run");
+}
+
+/// A spawned `oneharness` from before images were labelled is refused before it
+/// is handed any, naming the release to install; with no image it still judges.
+// llmlint: ignore[e2e_not_mocked] a real older oneharness cannot be built here: it pins an older `oneharness-core`, and `the_lock_resolves_exactly_one_oneharness_core` refuses a second one. The double runs the real engine on onejudge's argv and only answers `--version` as that release does; every other journey in this file spawns the released CLI.
+#[test]
+fn a_oneharness_that_labels_no_image_is_refused_before_it_is_handed_one() {
+    let journey = image_journey(
+        "judge-only-old-oneharness",
+        doubles::fake_oneharness(),
+        |worktree| std::fs::write(worktree.join("shot.png"), support::png("shot")).unwrap(),
+    );
+    let old = [
+        ("ONEJUDGE_FAKE_ONEHARNESS_VERSION", "0.40.11"),
+        ("ONEJUDGE_FAKE_ONEHARNESS_ENGINE", "1"),
+    ];
+    let ran = journey.judge_plan(&names(&["shot.png"]), &old);
+    assert_eq!(ran.code, Some(2), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("reports version `oneharness 0.40.11`")
+            && ran.stderr.contains("0.41.0 or newer"),
+        "{}",
+        ran.stderr
+    );
+    assert!(journey.lines("reviewer").is_empty(), "no turn was run");
+
+    let ran = journey.judge_plan(&[], &old);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(journey.received().is_empty());
+}
+
+/// Where Git cannot say what changed, the judge still judges, and is still handed
+/// the image named to it: silently in a worktree whose repository is gone, which
+/// has no change to speak of, and with a warning when Git itself fails.
+#[test]
+fn a_worktree_git_cannot_measure_still_hands_over_the_named_image() {
+    let journey = image_journey(
+        "judge-only-images-no-git",
+        doubles::oneharness_cli(),
+        |worktree| std::fs::write(worktree.join("named.png"), support::png("named")).unwrap(),
+    );
+    std::fs::write(journey.file("added.png"), support::png("added")).unwrap();
+    let warning = "no image it changes is attached";
+    let judged = || {
+        let ran = journey.judge_plan(&names(&["named.png"]), &[]);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        assert_eq!(
+            journey.received(),
+            journey.delivered(&names(&["named.png"]))
+        );
+        ran.stderr
+    };
+
+    std::fs::write(journey.file(".git/config"), "[core\n").unwrap();
+    let stderr = judged();
+    assert!(stderr.contains(warning), "{stderr}");
+
+    std::fs::rename(journey.file(".git"), journey.root.join("gone")).unwrap();
+    std::fs::write(journey.file(".git"), "gitdir: gone\n").unwrap();
+    let stderr = judged();
+    assert!(!stderr.contains(warning), "{stderr}");
 }

@@ -283,6 +283,44 @@ sets `allow_writable_judges: true`, which accepts both hazards. A single judge
 has no one to race and is never refused; the worker still continues from
 whatever it left, which its `instructions` should say not to do.
 
+## Images a judge is handed
+
+A judge told only where an image is may never open it. So every judge-side turn of
+an `oneharness` judge — supervisor decision, re-ask, evidence follow-up, verdict,
+assessment — **attaches** the images it judges, through oneharness's `--image`
+(`RunRequest::images` in process). oneharness labels each with its absolute path
+and cuts one a harness would shrink into full-resolution parts. There is no flag.
+
+- **Which, in order.** First every artifact named directly (`user.artifacts`,
+  `--artifact`, `EvidenceContext::artifacts`) that is a PNG, JPEG, GIF or WebP file
+  by content, in the order named. Then every such file the worktree's change adds
+  or modifies, in path order: tracked files changed since the conversation opened,
+  committed or not, and untracked files Git does not ignore. Each path once. A
+  directory artifact's files are listed and not attached.
+- **Measured from the opening.** The change is measured from the commit `HEAD`
+  named when the conversation opened, so an image an earlier run committed on the
+  same branch is attached only when it is named as an artifact.
+- **Chosen per call.** Each call reads the evidence as it is then, so an image the
+  worker adds in its second turn reaches every judge-side call after it.
+- **As many as fit.** The turn takes as many from the front as
+  `oneharness_core::io::lean::images_fitting` says every harness of the judge's
+  chain carries. Each change-set image left out is listed under
+  `IMAGES NOT ATTACHED`. Named artifacts that alone do not fit fail the turn,
+  naming the count and the cap, and run no harness.
+- **On Windows, a spawned `oneharness` takes fewer.** Each image is a path on its
+  command line, which Windows ends at 32,767 characters: a few hundred images fail
+  the turn as a spawn error. The linked engine has no such limit.
+- **What it asks of the judge's harness.** One with no image input cannot take the
+  turn: a fallback chain moves past it, and a judge with no other candidate fails.
+  A spawned `oneharness` older than onejudge's floor is refused before the turn.
+  A turn with images is not controllable: `supervisor_control_unavailable` says so.
+
+With nothing to attach, every prompt is byte for byte what it was. A provider that
+composes others forwards `Provider::conversation_opened` to its judge side, which is
+where the opening commit is read. The journeys are `judge_images.rs` and
+`judge_only.rs` in `onejudge-cli-e2e`, and `judge_images.rs` in `onejudge`'s own
+tests, which holds the linked engine to what the spawned CLI delivers.
+
 ## A command judge in a sealed conversation
 
 A conversation sealed in a oneharness confidentiality domain refuses an

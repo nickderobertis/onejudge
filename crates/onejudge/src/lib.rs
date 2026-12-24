@@ -91,6 +91,7 @@ mod error;
 mod history_name;
 mod idle_compact;
 mod interrupt;
+mod judge_images;
 mod judge_input;
 mod llmlint;
 pub mod note;

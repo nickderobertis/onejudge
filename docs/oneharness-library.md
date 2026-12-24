@@ -7,8 +7,9 @@ expressed as a typed call — **including the invocation itself**. A turn is
 
 The pin is in the workspace manifest; everything below is verified against it.
 The **CLI** floor an operator installs is a different number — currently
-**0.37.0+**, the first release writing report schema `0.20`, the one the pinned
-core parses, and the first accepting `run --require-skill`. It also carries the `run-started` history opening and accepts the
+**0.41.0+**, the first release labelling each `run --image` with its path and
+delivering it at full resolution. It writes report schema `0.20`, the one the pinned
+core parses, accepts `run --require-skill`, carries the `run-started` history opening and accepts the
 repeated `run --config` that layers onejudge's defaults beneath the side's own
 config — because
 the two crates version independently: the pin may be newer than the core that
@@ -90,6 +91,7 @@ field fails the build), and both columns against the rows below.
 | `--control` | `control: bool` |
 | `--mode` | `mode: Option<PermissionMode>` — rendered so the mapping stays total, but set on no turn onejudge makes: an evaluator judge's read-only default rides **first in `config`** (`oneharness/posture.rs`), where the judge's own config and `ONEHARNESS_*` can override it, which a request mode would beat ([judges.md](judges.md#posture-what-a-judge-may-do)) |
 | `--require-skill` | `required_skills: Vec<String>` — repeated, in the order the conversation named them; worker turns only. oneharness locates each from `cwd`, delivers it, and records it on the result's `skills`, which onejudge reads back off the candidate that ran |
+| `--image` | `images: Vec<PathBuf>` — repeated, each image's absolute path in the order the judge is shown them; judge-side turns only |
 | `--prompt-file` | `prompt: Vec<String>` — an owned value, so the `-`/stdin hop that exists only to dodge the OS argv ceiling disappears; oneharness's own `LARGE_INPUT_THRESHOLD` moves a large prompt off-argv for the harness |
 | `--compact` | **none, deliberately** — `RunRequest`'s own docs exclude it as "about how the shell *prints* the report, not how the engine produces it". An in-process caller is handed the `RunReport` value, so there is nothing to compact. Not a gap. |
 | `--format` | **none, deliberately** — like `--compact`, it chooses how the CLI *prints* the report (`json` for onejudge, which reads the machine contract rather than relying on the default oneharness 0.14.0 moves to text). An in-process caller is handed the `RunReport` value, so there is nothing to format. |

@@ -18,4 +18,6 @@ onejudge = { path = "../onejudge", features = ["sdk-schema"] }
 onejudge-test-doubles = { path = "../onejudge-test-doubles" }
 oneharness-core = { workspace = true }
 onemessagebus = { workspace = true }
+# Generates the tall image that fills a judge's per-turn cap.
+png = "0.18"
 serde_json = { workspace = true }

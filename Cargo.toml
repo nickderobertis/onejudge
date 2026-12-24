@@ -29,10 +29,13 @@ description = "A simulated interaction and evaluation loop over oneharness: driv
 # oneharness's own engine crate. onejudge depends on it for the **wire contract**
 # of the boundary it drives — `RunReport` / `RunResult` / `FailureKind` /
 # `RunStreamEnvelope` — instead of re-declaring shadow serde structs that drift.
+# 0.44.0 labels each attached image with its path, delivers it at full resolution
+# and says how many a chain carries, which a judge's images are built on
+# (`crates/onejudge/src/judge_images.rs`).
 # 0.42.1 resumes a sealed conversation's later turns in their session (below it
 # a sealed second turn fails "No conversation found"); the report schema stays
 # `0.20`. Engines linking onejudge, oneagentgraph and onepipeline resolve one
-# 0.43.x copy through this caret requirement.
+# 0.44.x copy through this caret requirement.
 # 0.40.0 carries domain export (`Domain::export`, `ExportRequest`) and holds a
 # sealed turn in its harness sandbox; it moves in lockstep so the engine can link
 # one core that carries domain export, shared with onejudge and oneagentgraph.
@@ -79,7 +82,11 @@ description = "A simulated interaction and evaluation loop over oneharness: driv
 # lock cannot resolve it).
 # The spawned CLI floor is gated separately, on the report schema, in
 # `cli/mod.rs`. A published registry version, never a git rev.
-oneharness-core = "0.43.1"
+oneharness-core = "0.44.0"
+# The released CLI, for the suites that drive the spawning seam and never for a
+# consumer. Pinned to the release that requires the `oneharness-core` above, so the
+# lock holds one copy of the core.
+oneharness = "=0.41.0"
 # The message bus core, and nothing of any product's vocabulary: what it supplies
 # is generic — the `Sender`/`Inbox` channel notes ride, and the registry the
 # command-provider frames are registered in. A published registry version, never

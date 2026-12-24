@@ -47,13 +47,19 @@
 //! distinct suffix per shape (`-completion`, `-verdict`, `-score`,
 //! `-assessment`); `fail:FINDING` answers `completion:false` with
 //! `FINDING` as its message and fails a boolean verdict with it as the reason;
-//! `raw:TEXT` answers every judge-side turn with `TEXT` as it stands; and
+//! `raw:TEXT` answers every judge-side turn with `TEXT` as it stands;
+//! `script:PATH` answers each judge-side turn with the next line of the file at
+//! `PATH`, taking it off the file, so one journey scripts a whole conversation's
+//! judge side ask by ask, and a turn past the last line fails; and
 //! `silent` writes nothing and waits to be reaped — a judge that never answers,
 //! which the judge's oneharness `timeout` turns into a failed turn. Worker turns
 //! ignore it. `ONEJUDGE_FAKE_HARNESS_PROMPT_LOG` names a file every invocation
 //! appends `{"side":"worker"|"judge","prompt":…,"cwd":…}` to, so a journey asserts
 //! what a party was handed and the directory it ran in — and that a party was
-//! never invoked at all. Each line also carries `"env"`: the variables
+//! never invoked at all. Each line also carries `"handed"`, the prompt text alone,
+//! and `"images"`, every image the turn's stdin frame carried, in order, as
+//! `{"label":…,"media_type":…,"data":…}` (`label` the text block right before the
+//! image, `null` without one; `data` its base64); and `"env"`: the variables
 //! `ONEJUDGE_FAKE_HARNESS_LOG_ENV` names (comma-separated) as this harness was
 //! started with them, so a journey asserts the environment oneharness gave it.
 //!
@@ -161,6 +167,10 @@
 //!   prints that is no part of its answer. `ONEJUDGE_FAKE_HARNESS_RAW_STDOUT` /
 //!   `ONEJUDGE_FAKE_HARNESS_RAW_STDERR` do the same for every turn of a process
 //!   given them, which is how a judge side's child is scripted.
+//! * `[[worker-copy:SRC|DEST]]` (worker turns) — copy the file `SRC` to `DEST`
+//!   under the directory the turn runs in, as an agent writing a file would.
+//!   Repeatable. `[[worker-commit:PATH]]`, applied after every copy, commits `PATH`
+//!   to that directory's Git repository.
 //! * `[[die:CODE:WORDS]]` (worker turns) — print `WORDS` on stderr and exit
 //!   `CODE` without a result: a harness that failed in its own words.
 //!
@@ -289,7 +299,14 @@ fn main() {
                 .collect();
         log_event(
             &path,
-            &serde_json::json!({"side": side, "prompt": prompt, "cwd": cwd, "env": env}),
+            &serde_json::json!({
+                "side": side,
+                "prompt": prompt,
+                "handed": handed(&args, &stdin),
+                "images": frame_images(&stdin),
+                "cwd": cwd,
+                "env": env,
+            }),
         );
     }
     if let Some(dir) = std::env::var_os("ONEJUDGE_FAKE_HARNESS_ORPHAN").filter(|d| !d.is_empty()) {
@@ -299,6 +316,7 @@ fn main() {
     let scripted = if evaluator {
         scripted_judge_answer(&prompt)
     } else {
+        change_worktree(&prompt);
         None
     };
     let invoked = invocation(&args);
@@ -682,17 +700,70 @@ fn is_interrupt(line: &str) -> bool {
     })
 }
 
-/// The prompt a control frame carries.
+/// The prompt a stream-json frame carries: its last text block, which any images
+/// and their labels precede.
 fn frame_text(line: &str) -> String {
+    frame_content(line)
+        .last()
+        .and_then(|block| block["text"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| fail(&format!("a stdin frame carries no prompt: {line:?}")))
+}
+
+/// The content blocks of a stream-json user frame; none for anything else.
+fn frame_content(line: &str) -> Vec<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(line)
         .ok()
-        .and_then(|frame| {
-            frame
-                .pointer("/message/content/0/text")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
+        .and_then(
+            |mut frame| match frame.pointer_mut("/message/content")?.take() {
+                serde_json::Value::Array(blocks) => Some(blocks),
+                _ => None,
+            },
+        )
+        .unwrap_or_default()
+}
+
+/// Every image a stdin frame carries, in order, with the text block right before
+/// it as its label; see the module docs.
+fn frame_images(stdin: &str) -> Vec<serde_json::Value> {
+    let blocks = frame_content(stdin);
+    blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| block["type"] == "image")
+        .map(|(at, block)| {
+            let label = at
+                .checked_sub(1)
+                .and_then(|before| blocks[before].get("text"));
+            serde_json::json!({
+                "label": label,
+                "media_type": block["source"]["media_type"],
+                "data": block["source"]["data"],
+            })
         })
-        .unwrap_or_else(|| fail(&format!("a control frame carries no prompt: {line:?}")))
+        .collect()
+}
+
+/// Apply a worker turn's `[[worker-copy:…]]` and `[[worker-commit:…]]` markers.
+fn change_worktree(prompt: &str) {
+    for copy in markers(prompt, "worker-copy") {
+        let (from, to) = copy
+            .split_once('|')
+            .unwrap_or_else(|| fail("a worker-copy marker is `SRC|DEST`"));
+        if let Some(parent) = Path::new(to).parent() {
+            std::fs::create_dir_all(parent)
+                .unwrap_or_else(|e| fail(&format!("could not create {}: {e}", parent.display())));
+        }
+        std::fs::copy(from, to)
+            .unwrap_or_else(|e| fail(&format!("could not copy {from} to {to}: {e}")));
+    }
+    for path in markers(prompt, "worker-commit") {
+        onejudge_test_doubles::support::git(Path::new("."), &["add", &path]);
+        onejudge_test_doubles::support::git(
+            Path::new("."),
+            &["commit", "-q", "-m", "worker change", "--", &path],
+        );
+    }
 }
 
 /// The prompt this invocation was handed: the control frame's text, the stdin
@@ -745,6 +816,9 @@ fn scripted_judge_answer(prompt: &str) -> Option<String> {
     if let Some(text) = answer.strip_prefix("raw:") {
         return Some(text.to_string());
     }
+    if let Some(path) = answer.strip_prefix("script:") {
+        return Some(next_scripted_answer(path));
+    }
     let supervisor = prompt.contains("completion supervisor");
     // `pass:WORDS` passes in the judge's own words, each shape's distinct: a
     // journey then knows which of a judge's four answers a string came from.
@@ -765,7 +839,7 @@ fn scripted_judge_answer(prompt: &str) -> Option<String> {
         _ => match answer.strip_prefix("fail:") {
             Some(finding) => Some(finding.to_string()),
             None => fail(&format!(
-                "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER is `{answer}`, not `pass`, `pass:WORDS`, `fail:FINDING`, `raw:TEXT` or `silent`"
+                "ONEJUDGE_FAKE_HARNESS_JUDGE_ANSWER is `{answer}`, not `pass`, `pass:WORDS`, `fail:FINDING`, `raw:TEXT`, `script:PATH` or `silent`"
             )),
         },
     };
@@ -786,6 +860,18 @@ fn scripted_judge_answer(prompt: &str) -> Option<String> {
             serde_json::json!({"value": false, "reason": finding}).to_string()
         }
     })
+}
+
+/// Take the next line off the answer script at `path`.
+fn next_scripted_answer(path: &str) -> String {
+    let script = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| fail(&format!("could not read the answer script {path}: {e}")));
+    let Some((answer, rest)) = script.split_once('\n') else {
+        fail(&format!("the answer script {path} has no answer left"));
+    };
+    std::fs::write(path, rest)
+        .unwrap_or_else(|e| fail(&format!("could not advance the answer script {path}: {e}")));
+    answer.to_string()
 }
 
 /// Append one JSON line to a turn log, in one write.
@@ -1294,6 +1380,11 @@ fn emit(line: &str) {
 /// oneharness's own `prompt_frame` renders for the prompt it carries.
 fn check_control_frame(line: &str) {
     use oneharness_core::domain::control::{prompt_frame, ControlShape};
+    // A turn carrying images is no controlled turn: its one frame is labels,
+    // images and then the prompt, which `frame_images` and `frame_text` read.
+    if !frame_images(line).is_empty() {
+        return;
+    }
     let prompt = serde_json::from_str::<serde_json::Value>(line)
         .ok()
         .and_then(|frame| {

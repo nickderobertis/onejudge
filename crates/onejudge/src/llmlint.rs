@@ -518,7 +518,7 @@ impl Drop for Running {
 
 /// `major.minor.patch` of a version string, ignoring a leading `v` and anything
 /// after the patch number's digits (`0.4.3-rc.1` reads as `0.4.3`).
-fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let mut parts = version.trim().trim_start_matches('v').splitn(3, '.');
     let mut next = |whole: bool| -> Option<u64> {
         let part = parts.next()?;

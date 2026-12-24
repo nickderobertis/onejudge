@@ -50,6 +50,14 @@ rustix = { workspace = true }
 # The contract drift gate (`tests/contract.rs`) serializes the public `Report`
 # and diffs it against a checked-in golden.
 serde_json = { workspace = true }
+# The released CLI `tests/judge_images.rs` holds the linked engine to.
+oneharness = { workspace = true }
+
+# The test binary is also the harness and the `oneharness` it spawns, so it needs a
+# `main` of its own.
+[[test]]
+name = "judge_images"
+harness = false
 
 # The deterministic test doubles are not a feature of this crate: they are the
 # `publish = false` `onejudge-test-doubles` crate's bins, so nothing a consumer

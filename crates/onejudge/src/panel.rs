@@ -673,6 +673,13 @@ impl<J: Provider + Send> Provider for JudgePanel<J> {
         }
     }
 
+    // Every judge of the panel measures the change from the same opening.
+    fn conversation_opened(&self, worktree: &str) {
+        for judge in &self.judges {
+            judge.with(|provider| provider.conversation_opened(worktree));
+        }
+    }
+
     // Every judge of the panel judges the same material.
     fn set_judged_file(&self, file: Option<&crate::JudgedFile>) {
         for judge in &self.judges {

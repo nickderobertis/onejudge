@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEnum};
 
+use crate::oneharness::MIN_ONEHARNESS;
 use crate::{Engine, JudgeKind, JudgeValue, NamedVerdict, Observation, Report, StreamEvent, Usage};
 
 pub use config::{Config, Eval, EvalKind, JudgeSpec, Overrides, Plan, ProviderKind, ProviderSpec};
@@ -40,33 +41,9 @@ const DEFAULT_CONFIG: &str = "onejudge.yaml";
 /// It doubles as the documentation of the config surface.
 pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 
-/// The oldest `oneharness` **CLI** this build works against, as told to an
-/// operator: the first release that accepts `run --require-skill` and writes
-/// the report schema this crate's linked `oneharness-core` parses (each
-/// result's `skills` delivery record among it). It also carries the
-/// `run-started` history opening and accepts repeated `run --config`. An older stream remains readable, but without
-/// `run-started` it cannot supply a [`crate::Observation::HistoryBegun`].
-///
-/// One source for every message the CLI prints, and drift-gated in this module's
-/// tests against the linked core's own report schema and against the prose that
-/// repeats it — so relinking a core whose report moved without moving what an
-/// operator is told to install fails the gate instead of shipping a wrong number.
-///
-/// It is the CLI's own version, which is **not** the linked core's, and the two
-/// are deliberately **not** ordered against each other. The crates version
-/// independently — there is no `oneharness` 0.6.13, the 0.6.14 CLI carried
-/// `oneharness-core` 0.6.13, and the 0.25.1 CLI carries `oneharness-core` 0.28.1
-/// — so naming the core version here would tell an operator to install a CLI
-/// that was never published, and holding the CLI to embed a core at least as new
-/// as the linked one would move the floor on every relink whether or not the
-/// report changed. The linked core may be newer than the one this floor embeds
-/// so long as both write the same report schema: what ties the two is
-/// [`MIN_ONEHARNESS_REPORT_SCHEMA`], and the gate below is written against that.
-const MIN_ONEHARNESS: &str = "0.37.0";
-
 /// The oneharness **report schema** the [`MIN_ONEHARNESS`] CLI writes, read off
-/// the `oneharness-core` that release embeds (`oneharness` 0.37.0 depends on
-/// `^0.40.0`, whose `domain::report::SCHEMA_VERSION` is `0.20`). The gate holds
+/// the `oneharness-core` that release embeds (`oneharness` 0.41.0 depends on
+/// `^0.44.0`, whose `domain::report::SCHEMA_VERSION` is `0.20`). The gate holds
 /// the linked core's declared schema equal to it (see [`MIN_ONEHARNESS`] for why
 /// the schema, not a version, is what ties the two), so a relink that moves the
 /// report fails until the floor and this constant follow.
@@ -78,10 +55,12 @@ const MIN_ONEHARNESS: &str = "0.37.0";
 const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.20";
 
 /// The oldest `oneharness-core` this crate may be built against: the first
-/// release that resumes a sealed conversation's later turns in their session
-/// (below it a sealed second turn fails "No conversation found"), and one every
-/// engine linking onejudge must share. It parses report schema `0.20`, the one
-/// [`MIN_ONEHARNESS`] writes. From 0.40.0 it has the sealed sandbox and carries
+/// release that labels each attached image with its path, delivers it at full
+/// resolution and says how many a chain carries (`io::lean::images_fitting`),
+/// which a judge's images are built on, and one every engine linking onejudge must
+/// share. It parses report schema `0.20`, the one [`MIN_ONEHARNESS`] writes. From
+/// 0.42.1 it resumes a sealed conversation's later turns in their session (below
+/// it a sealed second turn fails "No conversation found"). From 0.40.0 it has the sealed sandbox and carries
 /// domain export (`Domain::export`,
 /// `ExportRequest`), which the engine linking onejudge needs on the one core
 /// both share.
@@ -99,7 +78,7 @@ const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.20";
 /// layered config list and per-run history pointer reader. The manifest requirement is held to it by
 /// the gate below.
 #[cfg(test)]
-const MIN_ONEHARNESS_CORE: &str = "0.42.1";
+const MIN_ONEHARNESS_CORE: &str = "0.44.0";
 
 /// Errors surfaced by the CLI. Config/validation problems are separated from IO
 /// and engine failures so the entrypoint can exit with a fitting code.

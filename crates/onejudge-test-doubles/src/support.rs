@@ -316,3 +316,43 @@ pub fn remove_inherited_oneharness_environment() {
         std::env::remove_var(key);
     }
 }
+
+/// Run `git <args>` in `dir` under an identity of its own, reading no
+/// configuration of the host's, and return its stdout.
+///
+/// # Panics
+/// When Git cannot be run or refuses.
+pub fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=onejudge test"])
+        .args(["-c", "user.email=test@example.invalid"])
+        .args(["-c", "core.autocrlf=false"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", nowhere)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap_or_else(|e| panic!("could not run git {args:?}: {e}"));
+    assert!(
+        output.status.success(),
+        "git {args:?} in {}: {}",
+        dir.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// A one-pixel PNG whose bytes are `tag`'s own: the tag follows the image's end,
+/// where no decoder reads, so every tag is a distinct file of one valid picture.
+#[must_use]
+pub fn png(tag: &str) -> Vec<u8> {
+    const PIXEL: &[u8] = &[
+        0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0x3a, 0x7e, 0x9b, 0x55, 0, 0, 0, 10, b'I', b'D', b'A',
+        b'T', 0x78, 0x9c, 0x63, 0x60, 0, 0, 0, 2, 0, 1, 0x48, 0xaf, 0xa4, 0x71, 0, 0, 0, 0, b'I',
+        b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    [PIXEL, tag.as_bytes()].concat()
+}

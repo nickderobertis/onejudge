@@ -17,8 +17,9 @@
 //! onejudge's history default layered beneath it. Scaffold both with `onejudge
 //! init` (which shells out to `oneharness init`).
 //!
-//! It targets **oneharness v0.37.0+**, the first release writing the report
-//! schema the linked core parses and accepting `run --require-skill`. Its `run-started` stream line announces
+//! It targets **oneharness v0.41.0+**, the first release labelling each
+//! `run --image` with its path at full resolution. It writes the report schema the
+//! linked core parses and accepts `run --require-skill`. Its `run-started` stream line announces
 //! each candidate's history before its events. Older streams remain readable,
 //! but emit no history opening. The CLI also accepts the repeated `run --config`
 //! that layers onejudge's defaults beneath each side's own configuration.
@@ -92,6 +93,7 @@ use oneharness_core::domain::events::ActionEvent;
 use crate::control::{ControlAddress, ControlOutcome};
 use crate::error::{Error, ProviderErrorKind, Result};
 use crate::history_name::{history_name, HistoryScope, JudgeSideCall};
+use crate::judge_images::{self, ChangeBase, JudgeImages};
 use crate::provider::{
     assessment_prompt, build_assessment_prompt, build_judge_prompt, build_user_prompt,
     judge_prompt, latest_or_inline, parse_supervisor, parse_verdict, resolve_evidence_request,
@@ -111,6 +113,31 @@ use crate::usage::Usage;
 pub(crate) use report::{action_event, tool_event};
 use report::{parse_report, parse_report_value, ControlSocket, Invocation};
 use turn::TurnSpec;
+
+/// The oldest `oneharness` **CLI** this build works against, as told to an
+/// operator: the first release that labels each `run --image` with its path and
+/// delivers it at full resolution, which every judge-side turn with images relies
+/// on ([`OneharnessProvider::require_labelled_images`] refuses an older one). It
+/// accepts `run --require-skill` and repeated `run --config`, writes the report
+/// schema this crate's linked `oneharness-core` parses, and opens a stream with
+/// `run-started`, without which there is no [`crate::Observation::HistoryBegun`].
+///
+/// One source for every message the CLI prints, and drift-gated in `cli/mod.rs`'s
+/// tests against the linked core's own report schema and against the prose that
+/// repeats it — so relinking a core whose report moved without moving what an
+/// operator is told to install fails the gate instead of shipping a wrong number.
+///
+/// It is the CLI's own version, which is **not** the linked core's, and the two
+/// are deliberately **not** ordered against each other. The crates version
+/// independently — there is no `oneharness` 0.6.13, the 0.6.14 CLI carried
+/// `oneharness-core` 0.6.13, and the 0.25.1 CLI carries `oneharness-core` 0.28.1
+/// — so naming the core version here would tell an operator to install a CLI
+/// that was never published, and holding the CLI to embed a core at least as new
+/// as the linked one would move the floor on every relink whether or not the
+/// report changed. The linked core may be newer than the one this floor embeds
+/// so long as both write the same report schema: what ties the two is
+/// `MIN_ONEHARNESS_REPORT_SCHEMA`, and the gate below is written against that.
+pub(crate) const MIN_ONEHARNESS: &str = "0.41.0";
 
 /// The default judge/simulated-user oneharness config filename.
 const DEFAULT_JUDGE_CONFIG: &str = "oneharness.judge.toml";
@@ -417,6 +444,30 @@ struct Evaluator {
     events: bool,
 }
 
+/// The worktree a conversation opened over, and what its change is measured from:
+/// `None` where there is no repository to measure one in.
+struct Opened {
+    worktree: String,
+    base: Option<ChangeBase>,
+}
+
+/// What a judge-side turn hands its harness.
+#[derive(Clone, Copy)]
+struct Handed<'a> {
+    prompt: &'a str,
+    images: &'a [PathBuf],
+}
+
+impl<'a> Handed<'a> {
+    /// A prompt alone.
+    fn prompt(prompt: &'a str) -> Self {
+        Self {
+            prompt,
+            images: &[],
+        }
+    }
+}
+
 /// What this provider's judge side has recorded for the supervisor decision in
 /// flight, taken by [`Provider::take_judge_link`] or
 /// [`Provider::take_judge_tools`].
@@ -490,6 +541,11 @@ pub struct OneharnessProvider {
     /// `turn=` history label; set on entry to each judge-side call.
     labelled_turn: Cell<usize>,
     spawner: Spawner,
+    /// The conversation the judge side is judging, as it opened; `None` for a
+    /// provider driven without being told one opened.
+    opened: RefCell<Option<Opened>>,
+    /// Whether the spawned `oneharness` has shown it labels the images it is given.
+    labels_images: Cell<bool>,
     /// Set when the conversation is sealed: the worker side's seal and the
     /// judge side's.
     seal: Option<(crate::sealed::SideSeal, crate::sealed::SideSeal)>,
@@ -533,6 +589,8 @@ impl OneharnessProvider {
             history_scope: RefCell::new(None),
             labelled_turn: Cell::new(0),
             spawner: Spawner::default(),
+            opened: RefCell::new(None),
+            labels_images: Cell::new(false),
             seal: None,
         }
     }
@@ -793,11 +851,17 @@ impl OneharnessProvider {
         })
     }
 
-    /// How an evaluator's prompts are framed: this judge's instructions. Its
-    /// posture frames nothing — oneharness enforces it, the prompt never states it.
-    fn framing(&self) -> JudgeFraming<'_> {
+    /// How a judge-side prompt is framed: the images handed beside it, and — for an
+    /// evaluator — this judge's instructions. Its posture frames nothing: oneharness
+    /// enforces it, the prompt never states it.
+    fn framing<'a>(
+        &'a self,
+        evaluator: Option<&Evaluator>,
+        images: &'a JudgeImages,
+    ) -> JudgeFraming<'a> {
         JudgeFraming {
-            instructions: self.judge_instructions.as_deref(),
+            instructions: evaluator.and(self.judge_instructions.as_deref()),
+            images: Some(images),
         }
     }
 
@@ -1134,13 +1198,13 @@ impl OneharnessProvider {
         &self,
         op: &str,
         call: JudgeSideCall,
-        prompt: &str,
+        handed: Handed<'_>,
         session: Option<&str>,
         cwd: Option<&str>,
         control: bool,
         evaluator: Option<&Evaluator>,
     ) -> Result<Invocation> {
-        self.run_judge_side_observing(op, call, prompt, session, cwd, control, evaluator, None)
+        self.run_judge_side_observing(op, call, handed, session, cwd, control, evaluator, None)
     }
 
     #[allow(
@@ -1152,7 +1216,7 @@ impl OneharnessProvider {
         &self,
         op: &str,
         call: JudgeSideCall,
-        prompt: &str,
+        handed: Handed<'_>,
         session: Option<&str>,
         cwd: Option<&str>,
         control: bool,
@@ -1161,7 +1225,7 @@ impl OneharnessProvider {
     ) -> Result<Invocation> {
         *self.evaluating.borrow_mut() = evaluator.and_then(|e| e.posture.clone());
         let result = self.judge_side_ladder(
-            op, call, prompt, session, cwd, control, evaluator, on_history,
+            op, call, handed, session, cwd, control, evaluator, on_history,
         );
         *self.evaluating.borrow_mut() = None;
         let invocation = result?;
@@ -1186,7 +1250,7 @@ impl OneharnessProvider {
         &self,
         op: &str,
         call: JudgeSideCall,
-        prompt: &str,
+        handed: Handed<'_>,
         session: Option<&str>,
         cwd: Option<&str>,
         control: bool,
@@ -1208,6 +1272,7 @@ impl OneharnessProvider {
         let labels = self.history_labels(role, self.labelled_turn.get());
         let spec = |session: Option<&str>, control: bool| TurnSpec {
             labels: labels.clone(),
+            images: handed.images.to_vec(),
             ..self.mocked(judge_side_spec(
                 configs.clone(),
                 session,
@@ -1215,12 +1280,22 @@ impl OneharnessProvider {
                 cwd,
                 control,
                 events,
-                prompt,
+                handed.prompt,
             ))
         };
+        let mut control = control && session.is_some() && self.wants_control(&self.supervisor);
+        // oneharness refuses the pair, so the turn keeps its images: a judge that
+        // cannot be interrupted still judges, and one shown nothing does not.
+        if control && !handed.images.is_empty() {
+            self.control_unavailable(
+                &self.supervisor,
+                "the judge's turn carries images, which a controlled turn cannot",
+            );
+            control = false;
+        }
         let mut session = session;
         if let Some(name) = session {
-            if control && self.wants_control(&self.supervisor) {
+            if control {
                 match self.run_with_history(op, &spec(Some(name), true), &mut on_history) {
                     Ok(result) => {
                         // The address is keyed on the directory the turn ran under,
@@ -1256,6 +1331,93 @@ impl OneharnessProvider {
             }
         }
         self.run_with_history(op, &spec(None, false), &mut on_history)
+    }
+
+    /// The images a judge-side call over `evidence` attaches, chosen as the
+    /// evidence is now, against the harness chain `evaluator`'s list selects.
+    fn judge_images(
+        &self,
+        evidence: &EvidenceContext<'_>,
+        evaluator: Option<&Evaluator>,
+    ) -> Result<JudgeImages> {
+        let base = evidence
+            .worktree
+            .and_then(|worktree| match &*self.opened.borrow() {
+                Some(opened) if opened.worktree == worktree => opened.base.clone(),
+                _ => self.change_base(worktree),
+            });
+        judge_images::select(evidence, base.as_ref(), || {
+            let cwd = Path::new(evidence.worktree.unwrap_or("."));
+            let side: Vec<PathBuf> = match evaluator {
+                Some(evaluator) => evaluator.configs.clone(),
+                None => self.judge_config.iter().cloned().collect(),
+            };
+            // The list the turn itself runs under. One that cannot be layered is
+            // the turn's own error, raised when it runs.
+            posture::history_configs(&side, cwd)
+                .map(|configs| posture::harness_chain(&configs, cwd))
+                .unwrap_or_default()
+        })
+    }
+
+    /// What the change over `worktree` is measured from, or — said on stderr —
+    /// nothing when Git cannot tell, which must not cost the run its judge.
+    fn change_base(&self, worktree: &str) -> Option<ChangeBase> {
+        ChangeBase::of(worktree).unwrap_or_else(|error| {
+            // Git's words name the worktree, which a sealed conversation keeps in.
+            let detail = match &self.seal {
+                Some(_) => String::new(),
+                None => format!(" ({error})"),
+            };
+            eprintln!(
+                "onejudge: warning — Git could not say what this worktree's change is measured \
+                 from, so no image it changes is attached for the judge{detail}"
+            );
+            None
+        })
+    }
+
+    /// Refuse a spawned `oneharness` older than [`MIN_ONEHARNESS`] a turn with
+    /// images, before anything is spent on it: an older one takes `--image` but
+    /// labels nothing and leaves each harness to shrink what it is handed.
+    fn require_labelled_images(&self, op: &str, bin: &str) -> Result<()> {
+        if self.labels_images.get() {
+            return Ok(());
+        }
+        let output = self
+            .spawn(op, bin, &["--version".to_string()])?
+            .wait_with_output()
+            .map_err(|e| {
+                Error::provider(
+                    op.to_string(),
+                    format!("`{bin} --version` did not run: {e}"),
+                )
+            })?;
+        if !output.status.success() {
+            return Err(exit_error(
+                op,
+                &output.status,
+                &String::from_utf8_lossy(&output.stderr),
+            ));
+        }
+        let answer = String::from_utf8_lossy(&output.stdout);
+        let answer = answer.trim();
+        let installed = answer
+            .split_whitespace()
+            .last()
+            .and_then(crate::llmlint::parse_version);
+        if installed.is_none() || installed < crate::llmlint::parse_version(MIN_ONEHARNESS) {
+            return Err(Error::provider_classified(
+                op.to_string(),
+                format!(
+                    "`{bin}` reports version `{answer}`, but handing a judge images needs \
+                     oneharness {MIN_ONEHARNESS} or newer; upgrade it"
+                ),
+                ProviderErrorKind::Spawn,
+            ));
+        }
+        self.labels_images.set(true);
+        Ok(())
     }
 
     /// Layer history under the side's own configuration, never over it.
@@ -1304,6 +1466,9 @@ impl OneharnessProvider {
             self.record(op, &invocation);
             return invocation.into_ok();
         };
+        if !spec.images.is_empty() {
+            self.require_labelled_images(op, bin)?;
+        }
         let mut child = self.spawn(op, bin, &turn::argv(spec))?;
         write_prompt(op, child.stdin.as_mut(), &spec.prompt)?;
         let output = child.wait_with_output().map_err(|e| {
@@ -1361,6 +1526,9 @@ impl OneharnessProvider {
                 aborted => Ok(aborted),
             };
         };
+        if !spec.images.is_empty() {
+            self.require_labelled_images(op, bin)?;
+        }
         let mut child = self.spawn(op, bin, &turn::argv(spec))?;
         // Take stdin rather than borrow it: closing it here is what lets a child
         // reading `--prompt-file -` see EOF and start work.
@@ -1677,6 +1845,7 @@ fn respond_spec(
         control: control && session.is_some(),
         mode: None,
         required_skills: skill.required_skills.to_vec(),
+        images: Vec::new(),
         prompt: prompt.to_string(),
     }
 }
@@ -1720,6 +1889,8 @@ fn judge_side_spec(
         // A required skill is the worker's to follow; the judge side is told of
         // it in its prompt and reads the `SKILL.md` itself.
         required_skills: Vec::new(),
+        // Set by the caller, from the evidence the turn judges.
+        images: Vec::new(),
         prompt: prompt.to_string(),
     }
 }
@@ -1787,9 +1958,8 @@ impl OneharnessProvider {
             .worktree
             .map(|worktree| self.evaluator(worktree))
             .transpose()?;
-        let framing = evaluator
-            .as_ref()
-            .map_or_else(JudgeFraming::default, |_| self.framing());
+        let images = self.judge_images(&evidence, evaluator.as_ref())?;
+        let framing = self.framing(evaluator.as_ref(), &images);
         let base = supervisor_prompt(query, messages, evidence, framing);
         supervise_with_reask(|ask| {
             let mut prompt = format!("{base}{}", self.supervisor_reask_note(ask));
@@ -1798,7 +1968,10 @@ impl OneharnessProvider {
                 let result = self.run_judge_side_observing(
                     "supervisor",
                     JudgeSideCall::User,
-                    &prompt,
+                    Handed {
+                        prompt: &prompt,
+                        images: &images.attached,
+                    },
                     session,
                     evidence.worktree,
                     true,
@@ -1873,6 +2046,13 @@ impl Provider for OneharnessProvider {
 
     fn set_history_scope(&self, scope: Option<&HistoryScope>) {
         *self.history_scope.borrow_mut() = scope.cloned();
+    }
+
+    fn conversation_opened(&self, worktree: &str) {
+        *self.opened.borrow_mut() = Some(Opened {
+            worktree: worktree.to_string(),
+            base: self.change_base(worktree),
+        });
     }
 
     fn set_judge_label(&self, label: &str) {
@@ -2022,7 +2202,7 @@ impl Provider for OneharnessProvider {
         let result = self.run_judge_side(
             "user",
             JudgeSideCall::User,
-            &prompt,
+            Handed::prompt(&prompt),
             session,
             None,
             false,
@@ -2043,17 +2223,13 @@ impl Provider for OneharnessProvider {
     ) -> Result<SupervisorTurn> {
         self.labelled_turn.set(query.turn_index);
         let evaluator = self.evaluator(query.worktree)?;
-        let base = supervisor_prompt(
-            query,
-            messages,
-            EvidenceContext {
-                worktree: Some(query.worktree),
-                history_files: &[],
-                artifacts: &[],
-                required_skills: &[],
-            },
-            self.framing(),
-        );
+        let evidence = EvidenceContext {
+            worktree: Some(query.worktree),
+            ..EvidenceContext::default()
+        };
+        let images = self.judge_images(&evidence, Some(&evaluator))?;
+        let framing = self.framing(Some(&evaluator), &images);
+        let base = supervisor_prompt(query, messages, evidence, framing);
         supervise_with_reask(|ask| {
             // The re-ask says what was unusable about the last answer; asking the
             // identical question again mostly buys the identical answer.
@@ -2061,7 +2237,10 @@ impl Provider for OneharnessProvider {
             let result = self.run_judge_side(
                 "supervisor",
                 JudgeSideCall::User,
-                &prompt,
+                Handed {
+                    prompt: &prompt,
+                    images: &images.attached,
+                },
                 session,
                 Some(query.worktree),
                 true,
@@ -2105,7 +2284,7 @@ impl Provider for OneharnessProvider {
         let result = self.run_judge_side(
             "judge",
             JudgeSideCall::Judge,
-            &prompt,
+            Handed::prompt(&prompt),
             None,
             None,
             false,
@@ -2127,16 +2306,18 @@ impl Provider for OneharnessProvider {
             .worktree
             .map(|worktree| self.evaluator(worktree))
             .transpose()?;
-        let framing = evaluator
-            .as_ref()
-            .map_or_else(JudgeFraming::default, |_| self.framing());
+        let images = self.judge_images(&evidence, evaluator.as_ref())?;
+        let framing = self.framing(evaluator.as_ref(), &images);
         let mut prompt = judge_prompt(query, messages, evidence, framing);
         let mut usage = Usage::default();
         for attempt in 0..=crate::provider::EVIDENCE_TOOL_RETRY_LIMIT {
             let result = self.run_judge_side(
                 "judge",
                 JudgeSideCall::Judge,
-                &prompt,
+                Handed {
+                    prompt: &prompt,
+                    images: &images.attached,
+                },
                 None,
                 evidence.worktree,
                 false,
@@ -2185,7 +2366,7 @@ impl Provider for OneharnessProvider {
         let result = self.run_judge_side(
             "assess",
             JudgeSideCall::Assess,
-            &prompt,
+            Handed::prompt(&prompt),
             None,
             None,
             false,
@@ -2215,16 +2396,18 @@ impl Provider for OneharnessProvider {
             .worktree
             .map(|worktree| self.evaluator(worktree))
             .transpose()?;
-        let framing = evaluator
-            .as_ref()
-            .map_or_else(JudgeFraming::default, |_| self.framing());
+        let images = self.judge_images(&evidence, evaluator.as_ref())?;
+        let framing = self.framing(evaluator.as_ref(), &images);
         let mut prompt = assessment_prompt(prompt, messages, evidence, framing);
         let mut usage = Usage::default();
         for attempt in 0..=crate::provider::EVIDENCE_TOOL_RETRY_LIMIT {
             let result = self.run_judge_side(
                 "assess",
                 JudgeSideCall::Assess,
-                &prompt,
+                Handed {
+                    prompt: &prompt,
+                    images: &images.attached,
+                },
                 None,
                 evidence.worktree,
                 false,
@@ -3088,7 +3271,8 @@ mod tests {
                 Some(posture) => assert_eq!(posture.mode, mode),
                 None => assert_eq!(mode, "not-a-mode"),
             }
-            let framing = provider.framing();
+            let images = JudgeImages::default();
+            let framing = provider.framing(Some(&evaluator), &images);
             let prompts = vec![
                 supervisor_prompt(&supervisor, &transcript, evidence, framing),
                 judge_prompt(&boolean, &transcript, evidence, framing),

@@ -134,7 +134,7 @@ impl Drop for Placed {
 /// `path` canonicalized, without the `\\?\` verbatim prefix Windows puts on a
 /// canonical path: a consumer handed the path — a linter, a prompt — reads the
 /// ordinary spelling.
-fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     let path = std::fs::canonicalize(path)?;
     let text = path.to_string_lossy();
     Ok(match text.strip_prefix(r"\\?\") {
