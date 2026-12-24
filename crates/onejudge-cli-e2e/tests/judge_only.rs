@@ -678,22 +678,42 @@ impl Journey {
             .fold(self.worktree.clone(), |at, part| at.join(part))
     }
 
-    /// `names` as the stand-in receives them: each file's own bytes, labelled
-    /// with its resolved path.
+    /// `names` as the stand-in receives them: each file's parts as oneharness cuts
+    /// them — its own bytes when it fits whole — labelled with its resolved path.
     fn delivered(&self, names: &[String]) -> Vec<serde_json::Value> {
-        use oneharness_core::domain::lean::{base64_encode, image_label};
+        use oneharness_core::domain::lean::{base64_encode, cut_image, image_capacity, ImageInput};
+        let capacity = image_capacity("claude-code");
         names
             .iter()
-            .map(|name| {
+            .flat_map(|name| {
                 let file = self.file(name);
+                let path = file.to_str().unwrap();
+                let image =
+                    ImageInput::from_bytes(path, path, &std::fs::read(&file).unwrap()).unwrap();
+                cut_image(&image, capacity.as_ref()).unwrap()
+            })
+            .map(|part| {
                 serde_json::json!({
-                    "label": image_label(file.to_str().unwrap(), None),
-                    "media_type": "image/png",
-                    "data": base64_encode(&std::fs::read(&file).unwrap()),
+                    "label": part.label(),
+                    "media_type": part.format().media_type(),
+                    "data": base64_encode(part.bytes()),
                 })
             })
             .collect()
     }
+}
+
+/// A blank PNG one pixel wide and `height` tall.
+fn tall_png(height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&vec![0; height as usize])
+        .unwrap();
+    bytes
 }
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -807,35 +827,42 @@ fn the_images_a_change_adds_and_modifies_follow_the_artifacts() {
 /// Offered more images than its chain carries in one turn, a judge is handed the
 /// named ones and then the change's up to the cap, and told by path of each one
 /// left out; named images that alone do not fit fail the turn before any harness
-/// runs. The cap is oneharness's own, asked of it here as onejudge asks.
+/// runs. The cap is oneharness's own, asked of it here as onejudge asks, and
+/// counts the parts an image is cut into: one tall image takes most of it, so the
+/// journey fits the 32,767 characters Windows gives a command line.
 #[test]
 fn a_chain_that_cannot_carry_every_image_is_told_which_were_left_out() {
-    let cap = oneharness_core::domain::lean::image_capacity("claude-code")
-        .unwrap()
-        .per_turn
-        .cap();
+    use oneharness_core::domain::lean::{image_capacity, image_regions};
+    let capacity = image_capacity("claude-code").unwrap();
+    let cap = capacity.per_turn.cap();
+    let parts = |height: u32| image_regions(1, height, Some(&capacity)).len();
+    let height = (1..)
+        .map(|sheets| sheets * capacity.max_height)
+        .find(|height| parts(*height) + 8 >= cap)
+        .unwrap();
     let journey = image_journey(
         "judge-only-image-cap",
         doubles::oneharness_cli(),
         |worktree| {
-            for image in ["named-b.png", "named-a.png"] {
-                std::fs::write(worktree.join(image), support::png(image)).unwrap();
-            }
+            std::fs::write(worktree.join("named-tall.png"), tall_png(height)).unwrap();
+            std::fs::write(worktree.join("named-small.png"), support::png("small")).unwrap();
         },
     );
-    let named = names(&["named-b.png", "named-a.png"]);
+    let named = names(&["named-tall.png", "named-small.png"]);
+    let room = cap - parts(height) - 1;
+    assert!(room > 0, "the change has room for some of its images");
     // Three more than fit once the two named ones are in.
-    let changed: Vec<String> = (0..cap + 1).map(|n| format!("shot-{n:04}.png")).collect();
+    let changed: Vec<String> = (0..room + 3).map(|n| format!("shot-{n:04}.png")).collect();
     for image in &changed {
         std::fs::write(journey.file(image), support::png(image)).unwrap();
     }
     let ran = journey.judge_plan(&named, &[]);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
-    let (fitting, omitted) = changed.split_at(cap - named.len());
-    let expected = [&named[..], fitting].concat();
+    let (fitting, omitted) = changed.split_at(room);
+    let expected = journey.delivered(&[&named[..], fitting].concat());
     assert_eq!(expected.len(), cap);
     assert!(
-        journey.received() == journey.delivered(&expected),
+        journey.received() == expected,
         "the named images and the first {} changed ones, in order",
         fitting.len()
     );
@@ -855,11 +882,12 @@ fn a_chain_that_cannot_carry_every_image_is_told_which_were_left_out() {
     assert_eq!(left_out.len(), 3);
     assert_eq!(listed, left_out);
 
-    let ran = journey.judge_plan(&changed, &[]);
+    let every = [&named[..], &changed[..]].concat();
+    let ran = journey.judge_plan(&every, &[]);
     assert_eq!(ran.code, Some(2), "{}", ran.stderr);
     assert!(
         ran.stderr
-            .contains(&format!("{} images are named", cap + 1))
+            .contains(&format!("{} images are named", every.len()))
             && ran.stderr.contains(&format!("at most {cap} images")),
         "{}",
         ran.stderr
@@ -922,7 +950,7 @@ fn a_worktree_git_cannot_measure_still_hands_over_the_named_image() {
     let stderr = judged();
     assert!(stderr.contains(warning), "{stderr}");
 
-    std::fs::remove_dir_all(journey.file(".git")).unwrap();
+    std::fs::rename(journey.file(".git"), journey.root.join("gone")).unwrap();
     std::fs::write(journey.file(".git"), "gitdir: gone\n").unwrap();
     let stderr = judged();
     assert!(!stderr.contains(warning), "{stderr}");

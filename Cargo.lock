@@ -1294,6 +1294,7 @@ dependencies = [
  "onejudge",
  "onejudge-test-doubles",
  "onemessagebus",
+ "png",
  "serde_json",
 ]
 

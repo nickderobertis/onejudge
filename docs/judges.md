@@ -307,6 +307,9 @@ and cuts one a harness would shrink into full-resolution parts. There is no flag
   chain carries. Each change-set image left out is listed under
   `IMAGES NOT ATTACHED`. Named artifacts that alone do not fit fail the turn,
   naming the count and the cap, and run no harness.
+- **On Windows, a spawned `oneharness` takes fewer.** Each image is a path on its
+  command line, which Windows ends at 32,767 characters: a few hundred images fail
+  the turn as a spawn error. The linked engine has no such limit.
 - **What it asks of the judge's harness.** One with no image input cannot take the
   turn: a fallback chain moves past it, and a judge with no other candidate fails.
   A spawned `oneharness` older than onejudge's floor is refused before the turn.
