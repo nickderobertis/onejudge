@@ -257,3 +257,99 @@ fn unattachable(error: &OneharnessError) -> Error {
 fn failed(message: String) -> Error {
     Error::provider_classified("judge-images", message, ProviderErrorKind::Other)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-pixel PNG.
+    const PIXEL: &[u8] =
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0\x3a\x7e\x9b\x55\
+\0\0\0\x0aIDAT\x78\x9c\x63\x60\0\0\0\x02\0\x01\x48\xaf\xa4\x71\0\0\0\0IEND\xae\x42\x60\x82";
+
+    /// A fresh Git repository with no commit.
+    fn repository(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("onejudge-images-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = canonical(&dir).unwrap();
+        hardened_git(dir.to_str().unwrap(), &["init", "-q"]).unwrap();
+        dir
+    }
+
+    fn chosen(worktree: &Path, artifacts: &[&str]) -> JudgeImages {
+        let worktree = worktree.to_str().unwrap();
+        let artifacts: Vec<String> = artifacts.iter().map(ToString::to_string).collect();
+        let evidence = EvidenceContext {
+            worktree: Some(worktree),
+            artifacts: &artifacts,
+            ..EvidenceContext::default()
+        };
+        let base = ChangeBase::of(worktree).unwrap();
+        select(&evidence, base.as_ref(), || vec!["claude-code".into()]).unwrap()
+    }
+
+    #[test]
+    fn a_repository_with_no_commit_is_measured_from_nothing() {
+        let dir = repository("unborn");
+        std::fs::write(dir.join("staged.png"), PIXEL).unwrap();
+        std::fs::write(dir.join("untracked.png"), PIXEL).unwrap();
+        hardened_git(dir.to_str().unwrap(), &["add", "staged.png"]).unwrap();
+        assert_eq!(
+            chosen(&dir, &[]).attached,
+            [dir.join("staged.png"), dir.join("untracked.png")]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_whole_repository_s_change_is_judged_from_a_directory_within_it() {
+        let dir = repository("nested");
+        let within = dir.join("site");
+        std::fs::create_dir_all(&within).unwrap();
+        std::fs::write(within.join("in.png"), PIXEL).unwrap();
+        std::fs::write(dir.join("above.png"), PIXEL).unwrap();
+        // `../site/in.png` is the change's own `site/in.png`: attached once, where
+        // it was named.
+        assert_eq!(
+            chosen(&within, &["../site/in.png"]).attached,
+            [within.join("in.png"), dir.join("above.png")]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_truncated_image_is_a_file_like_any_other() {
+        let dir = repository("truncated");
+        std::fs::write(dir.join("cut.png"), &PIXEL[..12]).unwrap();
+        assert_eq!(chosen(&dir, &["cut.png"]), JudgeImages::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A name that would break the prompt's lines, and a link: the first is told of
+    /// on one line, the second is no image of the change's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_no_label_can_carry_is_listed_and_a_link_is_not_followed() {
+        let dir = repository("names");
+        std::fs::write(dir.join("two\nlines.png"), PIXEL).unwrap();
+        std::fs::write(dir.join("whole.png"), PIXEL).unwrap();
+        std::os::unix::fs::symlink(dir.join("whole.png"), dir.join("link.png")).unwrap();
+        let images = chosen(&dir, &[]);
+        assert_eq!(images.attached, [dir.join("whole.png")]);
+        assert_eq!(
+            images.omitted,
+            [format!("{:?}", dir.join("two\nlines.png"))]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_worktree_in_no_repository_has_no_change_to_measure() {
+        // The filesystem's root is above every repository.
+        let root = std::env::temp_dir();
+        let root = root.ancestors().last().unwrap();
+        assert_eq!(ChangeBase::of(root.to_str().unwrap()).unwrap(), None);
+    }
+}
