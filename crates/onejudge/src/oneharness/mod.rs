@@ -1393,6 +1393,13 @@ impl OneharnessProvider {
                     format!("`{bin} --version` did not run: {e}"),
                 )
             })?;
+        if !output.status.success() {
+            return Err(exit_error(
+                op,
+                &output.status,
+                &String::from_utf8_lossy(&output.stderr),
+            ));
+        }
         let answer = String::from_utf8_lossy(&output.stdout);
         let answer = answer.trim();
         let installed = answer

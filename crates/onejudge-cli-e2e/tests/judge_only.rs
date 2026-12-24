@@ -870,6 +870,7 @@ fn a_chain_that_cannot_carry_every_image_is_told_which_were_left_out() {
 
 /// A spawned `oneharness` from before images were labelled is refused before it
 /// is handed any, naming the release to install; with no image it still judges.
+// llmlint: ignore[e2e_not_mocked] a real older oneharness cannot be built here: it pins an older `oneharness-core`, and `the_lock_resolves_exactly_one_oneharness_core` refuses a second one. The double runs the real engine on onejudge's argv and only answers `--version` as that release does; every other journey in this file spawns the released CLI.
 #[test]
 fn a_oneharness_that_labels_no_image_is_refused_before_it_is_handed_one() {
     let journey = image_journey(

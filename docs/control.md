@@ -127,6 +127,10 @@ and the field is serialized as an explicit `null` (rather than omitted like the
 report's other optional fields) so a supervisor can key on its presence instead of
 guessing whether it is reading an older onejudge.
 
+A supervisor turn that **carries images** cannot be controlled: it keeps its images
+and runs without control, `supervisor_control_unavailable` says so, and a note to it
+is delivered when it ends.
+
 A control ask that **could not be honored** is a different fact, and it is
 reported as a different thing: `control` is `null` *and* `control_unavailable`
 carries the reason. `supervisor_control` / `supervisor_control_unavailable` is the
@@ -134,10 +138,6 @@ same pair for the supervisor turn, answered independently — a judge harness wi
 control mechanism leaves the worker's address open and standing. The reason is quoted from oneharness's own refusal wherever
 there is one, because it names the harness, the run shape, or the control-capable
 alternatives a supervisor would use to route around it:
-
-A supervisor turn that **carries images** ([judges.md](judges.md#images-a-judge-is-handed))
-cannot be controlled: it keeps its images and runs without control,
-`supervisor_control_unavailable` says so, and a note to it is delivered when it ends.
 
 ```json
 "control": null,

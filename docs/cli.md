@@ -365,7 +365,7 @@ default) leaves every prompt unchanged; the read-only tool allowlist and the
 `git_status` / `git_diff` requests are the same either way. An artifact that is a
 PNG, JPEG, GIF or WebP file, by content, is also **attached** to every judge-side
 turn as an image, and its line says so; so are the images the run's change adds or
-modifies ([judges.md](judges.md#images-a-judge-is-handed)). A directory's images
+modifies. A directory's images
 are listed and not attached: name the files.
 | `session` | the caller-owned session name threaded across turns, and the base of every party's history name |
 | `agent_session` | the session the worker's turns are threaded under instead of the one derived from `session` (blank is unset) — an earlier run's `control.session`, to continue that agent conversation while the supervisor starts fresh |

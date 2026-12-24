@@ -310,7 +310,7 @@ and cuts one a harness would shrink into full-resolution parts. There is no flag
 - **What it asks of the judge's harness.** One with no image input cannot take the
   turn: a fallback chain moves past it, and a judge with no other candidate fails.
   A spawned `oneharness` older than onejudge's floor is refused before the turn.
-  A turn with images is not controllable ([control.md](control.md#when-there-is-no-lever)).
+  A turn with images is not controllable: `supervisor_control_unavailable` says so.
 
 With nothing to attach, every prompt is byte for byte what it was. A provider that
 composes others forwards `Provider::conversation_opened` to its judge side, which is
