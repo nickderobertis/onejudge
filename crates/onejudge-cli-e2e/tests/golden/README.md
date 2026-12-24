@@ -2,8 +2,9 @@
 
 Replay fixtures `tests/cli.rs` holds the CLI to, each captured from a **released**
 binary by a script under `scripts/` and never from the tree under test — save
-`judge-posture-one-contract/`, whose release does not exist yet, and
-`yaml-readers/`, held by `tests/yaml_readers.rs` (both below).
+`judge-posture-one-contract/`, whose release does not exist yet, `yaml-readers/`,
+held by `tests/yaml_readers.rs`, and `judge-prompts/`, held by
+`tests/judge_images.rs` (each below).
 
 ## `single-judge/` and `single-judge-control/`
 
@@ -68,3 +69,14 @@ other byte kept. The expectations were read from the redacted copies, so add a
 document the same way: redact it, then record what that release reads from it.
 Each config expectation has since gained the one line a later top-level key adds
 to every `Config`'s `{:#?}` — `required_skills: []`, empty in every document here.
+
+## `judge-prompts/`
+
+`no-images.json`: every judge-side prompt, in order, of one conversation whose
+judge is handed no image — supervisor decisions, a re-ask, evidence follow-ups,
+the judgement and the assessment — taken from the tree before onejudge attached
+images (`ecc929c`, the code of 0.30.0), where the spawned and the linked seam
+prompted alike. `tests/judge_images.rs` holds both seams to it byte for byte; the
+run's own root and history file are normalized to `{{ROOT}}` and
+`{{HISTORY_FILE}}`. Set `ONEJUDGE_CAPTURE_JUDGE_PROMPTS=1` to rewrite it, and only
+ever from a tree whose judge prompts *are* the baseline.
