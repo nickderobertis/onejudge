@@ -896,3 +896,35 @@ fn a_oneharness_that_labels_no_image_is_refused_before_it_is_handed_one() {
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(journey.received().is_empty());
 }
+
+/// Where Git cannot say what changed, the judge still judges, and is still handed
+/// the image named to it: silently in a worktree whose repository is gone, which
+/// has no change to speak of, and with a warning when Git itself fails.
+#[test]
+fn a_worktree_git_cannot_measure_still_hands_over_the_named_image() {
+    let journey = image_journey(
+        "judge-only-images-no-git",
+        doubles::oneharness_cli(),
+        |worktree| std::fs::write(worktree.join("named.png"), support::png("named")).unwrap(),
+    );
+    std::fs::write(journey.file("added.png"), support::png("added")).unwrap();
+    let warning = "no image it changes is attached";
+    let judged = || {
+        let ran = journey.judge_plan(&names(&["named.png"]), &[]);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        assert_eq!(
+            journey.received(),
+            journey.delivered(&names(&["named.png"]))
+        );
+        ran.stderr
+    };
+
+    std::fs::write(journey.file(".git/config"), "[core\n").unwrap();
+    let stderr = judged();
+    assert!(stderr.contains(warning), "{stderr}");
+
+    std::fs::remove_dir_all(journey.file(".git")).unwrap();
+    std::fs::write(journey.file(".git"), "gitdir: gone\n").unwrap();
+    let stderr = judged();
+    assert!(!stderr.contains(warning), "{stderr}");
+}

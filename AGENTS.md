@@ -280,11 +280,6 @@ recorded (`oneharness/posture.rs`). Setting `mode` on a judge-side request
 reintroduces the silently-ignored-config defect. A writable judge in a multi-judge
 panel needs `allow_writable_judges` (`docs/judges.md`).
 
-**A judge is handed the images it judges, never only their paths**
-(`judge_images.rs`, `docs/judges.md`): the images named as artifacts, then those the
-change since the conversation opened adds or modifies, chosen afresh for each call.
-Every limit is oneharness's: ask `images_fitting`, never restate a number.
-
 An `oneharness` provider can also **stream** (`provider.stream: true`): tool events
 reach the caller's sink as oneharness observes them, then the finished report, so a
 600–2000s turn is visible while it runs. `onejudge run --stream` republishes the
