@@ -163,14 +163,21 @@ impl Journey {
 
     /// `prompt` with what differs per run replaced: this journey's root — and the
     /// platform's separator in a path under it — and the history file the producer
-    /// named.
+    /// named, which Windows spells with the `\\?\` prefix `canonicalize` gives.
     fn normalized(&self, prompt: &str) -> String {
         let root = self.root.display().to_string();
         let history = self.path("history");
         prompt
             .lines()
             .map(|line| match line.strip_prefix("  - ") {
-                Some(path) if path.starts_with(&history) => "  - {{HISTORY_FILE}}".to_string(),
+                Some(path)
+                    if path
+                        .strip_prefix(r"\\?\")
+                        .unwrap_or(path)
+                        .starts_with(&history) =>
+                {
+                    "  - {{HISTORY_FILE}}".to_string()
+                }
                 _ if line.contains(&root) => line
                     .replace(&root, "{{ROOT}}")
                     .replace(std::path::MAIN_SEPARATOR, "/"),
