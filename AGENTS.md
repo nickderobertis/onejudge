@@ -280,6 +280,11 @@ recorded (`oneharness/posture.rs`). Setting `mode` on a judge-side request
 reintroduces the silently-ignored-config defect. A writable judge in a multi-judge
 panel needs `allow_writable_judges` (`docs/judges.md`).
 
+**A judge is handed the images it judges, never only their paths**
+(`judge_images.rs`, `docs/judges.md`): the images named as artifacts, then those the
+change since the conversation opened adds or modifies, chosen afresh for each call.
+Every limit is oneharness's: ask `images_fitting`, never restate a number.
+
 An `oneharness` provider can also **stream** (`provider.stream: true`): tool events
 reach the caller's sink as oneharness observes them, then the finished report, so a
 600–2000s turn is visible while it runs. `onejudge run --stream` republishes the
@@ -351,8 +356,8 @@ per rung.
 
 [//]: # "llmlint: ignore-block[agents_md_durable_and_terse] The numeric CLI floor is not a free copy here: `cli/mod.rs`'s `the_advertised_oneharness_minimum_tracks_the_report_schema_and_the_prose` requires AGENTS.md to state `MIN_ONEHARNESS` and fails the gate when it does not, so this is the one mention that gate reconciles; the second mention further down was removed instead."
 The `oneharness-core` pin lives in the workspace manifest and nowhere
-else; the **CLI** floor an operator installs is a different number (**0.37.0+**,
-the first release writing the report schema the linked core parses and accepting `run --require-skill` and sealing a run in a confidentiality domain inside its harness sandbox, also carrying
+else; the **CLI** floor an operator installs is a different number (**0.41.0+**,
+the first release labelling each `run --image` with its path at full resolution, which a judge's images need, and writing the report schema the linked core parses, accepting `run --require-skill` and sealing a run in a confidentiality domain inside its harness sandbox, also carrying
 the `run-started` history opening and accepting repeated `run --config`) because the two crates version independently. Never infer
 one from the other — `cli/mod.rs` gates each. See `docs/oneharness-library.md`
 before touching either.

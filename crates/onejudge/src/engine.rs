@@ -1146,6 +1146,7 @@ impl<'a> Engine<'a> {
         self.scope_history();
         *self.started.borrow_mut() = Some(Instant::now());
         *self.worktree.borrow_mut() = Some(conversation.skill.dir.clone());
+        self.provider.conversation_opened(&conversation.skill.dir);
         *self.artifacts.borrow_mut() = conversation
             .user
             .as_ref()
@@ -1710,6 +1711,7 @@ impl<'a> Engine<'a> {
         self.scope_history();
         *self.started.borrow_mut() = Some(Instant::now());
         *self.worktree.borrow_mut() = Some(conversation.skill.dir.clone());
+        self.provider.conversation_opened(&conversation.skill.dir);
         let user = conversation.user.as_ref();
         let artifacts = user.map(|u| u.artifacts.clone()).unwrap_or_default();
         *self.artifacts.borrow_mut() = artifacts.clone();

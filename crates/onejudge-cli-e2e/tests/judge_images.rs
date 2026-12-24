@@ -261,3 +261,159 @@ fn a_judge_handed_no_image_is_prompted_as_before_images_existed() {
         assert_eq!(prompts, expected);
     }
 }
+
+/// The images oneharness hands Claude Code for `files`, in order: the frame's own
+/// label and picture of each, as [`Call::images`] holds them.
+fn delivered(files: &[PathBuf]) -> Vec<serde_json::Value> {
+    use oneharness_core::domain::lean::{base64_encode, image_label};
+    files
+        .iter()
+        .map(|file| {
+            serde_json::json!({
+                "label": image_label(file.to_str().unwrap(), None),
+                "media_type": "image/png",
+                "data": base64_encode(&std::fs::read(file).unwrap()),
+            })
+        })
+        .collect()
+}
+
+impl Journey {
+    /// `names`, as absolute paths under the worktree.
+    fn files(&self, names: &[&str]) -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|name| {
+                name.split('/')
+                    .fold(self.worktree.clone(), |at, part| at.join(part))
+            })
+            .collect()
+    }
+
+    /// Lay an image beside the worktree, tagged `tag`, and return the marker by
+    /// which a worker turn writes it to `file`.
+    fn worker_adds(&self, tag: &str, file: &str) -> String {
+        let source = self.root.join(format!("{tag}.png"));
+        std::fs::write(&source, support::png(tag)).unwrap();
+        format!("[[worker-copy:{}|{file}]]", source.display())
+    }
+}
+
+/// Every judge-side call of a conversation is handed the images as its evidence
+/// stands: the same set, labelled and ordered alike, across the supervisor turn,
+/// its re-ask, and the follow-ups; and, once the second worker turn adds
+/// `images/b.png`, the set with that image in its path-order place for the
+/// supervisor turn, judgement and assessment after it. Running the conversation
+/// again over the same input hands the same images again.
+#[test]
+fn every_judge_side_call_is_handed_the_images_as_the_evidence_stands() {
+    let artifacts = ["named/second.png", "named/first.png"];
+    let turn_one = [artifacts[0], artifacts[1], "images/a.png", "images/c.png"];
+    let turn_two = [
+        artifacts[0],
+        artifacts[1],
+        "images/a.png",
+        "images/b.png",
+        "images/c.png",
+    ];
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        // One name, so both runs name the same paths.
+        let journey = Journey::new("judge-images-whole");
+        std::fs::create_dir_all(journey.worktree.join("named")).unwrap();
+        journey.write("named/first.png", &support::png("first"));
+        journey.write("named/second.png", &support::png("second"));
+        support::git(&journey.worktree, &["add", "."]);
+        support::git(&journey.worktree, &["commit", "-q", "-m", "named"]);
+        let task = format!(
+            "Draw the plan. {} {}",
+            journey.worker_adds("c", "images/c.png"),
+            journey.worker_adds("a", "images/a.png")
+        );
+        let answers = every_road(&format!(
+            "Draw step b too. {}",
+            journey.worker_adds("b", "images/b.png")
+        ));
+        let calls = journey.converse(Seam::Spawned, &task, &artifacts, &strs(&answers));
+        assert_eq!(shapes(&calls), EVERY_ROAD);
+        for (at, call) in calls.iter().enumerate() {
+            // The third call is the last of the first worker turn's.
+            let expected: &[&str] = if at < 3 { &turn_one } else { &turn_two };
+            assert_eq!(
+                call.images,
+                delivered(&journey.files(expected)),
+                "call {at}, a {}",
+                call.shape
+            );
+            for artifact in journey.files(&artifacts) {
+                let line = format!(
+                    "  - {} (attached as an image labelled with this path)",
+                    artifact.display()
+                );
+                assert!(call.prompt.contains(&line), "{}", call.prompt);
+            }
+            assert!(
+                !call.prompt.contains("IMAGES NOT ATTACHED"),
+                "{}",
+                call.prompt
+            );
+        }
+        runs.push(
+            calls
+                .into_iter()
+                .map(|call| call.images)
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+/// The change is what happened since the conversation opened over a clean
+/// worktree: an image the worker commits, one it leaves untracked and one it
+/// changes all reach the judge after the named artifact, in path order; the image
+/// committed before the opening and the ignored one do not.
+#[test]
+fn an_image_committed_since_the_conversation_opened_reaches_the_judge() {
+    let journey = Journey::new("judge-images-committed");
+    journey.write("images/kept.png", &support::png("kept"));
+    journey.write("named.png", &support::png("named"));
+    support::git(&journey.worktree, &["add", "."]);
+    support::git(&journey.worktree, &["commit", "-q", "-m", "more"]);
+    assert_eq!(
+        support::git(&journey.worktree, &["status", "--porcelain"]),
+        ""
+    );
+
+    let task = format!(
+        "Draw the plan. {} {} {} {} [[worker-commit:images/committed.png]]",
+        journey.worker_adds("committed", "images/committed.png"),
+        journey.worker_adds("untracked", "images/untracked.png"),
+        journey.worker_adds("changed", "images/before.png"),
+        journey.worker_adds("hidden", "ignored/hidden.png"),
+    );
+    let calls = journey.converse(
+        Seam::Spawned,
+        &task,
+        &["named.png"],
+        &[
+            r#"{"completion":true,"reason":"drawn"}"#,
+            r#"{"value":true,"reason":"drawn"}"#,
+            "Nothing.",
+        ],
+    );
+    assert_eq!(shapes(&calls), ["supervisor", "judgement", "assessment"]);
+    assert_eq!(
+        support::git(&journey.worktree, &["status", "--porcelain"]),
+        " M images/before.png\n?? images/untracked.png\n",
+        "the worker committed one image and left the others in the tree"
+    );
+    let expected = delivered(&journey.files(&[
+        "named.png",
+        "images/before.png",
+        "images/committed.png",
+        "images/untracked.png",
+    ]));
+    for call in &calls {
+        assert_eq!(call.images, expected, "a {}", call.shape);
+    }
+}

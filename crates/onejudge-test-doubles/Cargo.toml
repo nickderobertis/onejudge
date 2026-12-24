@@ -22,7 +22,7 @@ oneharness-core = { workspace = true }
 # Exercise the spawning seam through the released CLI parser and dispatcher.
 # Pinned to the release that requires the workspace's `oneharness-core`, so the
 # lock holds one copy of the core.
-oneharness = "=0.40.1"
+oneharness = "=0.41.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
 # `isolate_oneharness_environment!`: a suite's process-start hook, so the

@@ -253,6 +253,26 @@ pub(crate) fn resolve(configs: &[PathBuf], worktree: &Path) -> Result<JudgePostu
     })
 }
 
+/// The harness ids `configs` select from `worktree`, in priority order, through
+/// the linked core's loader: every candidate a turn under them may run on. Empty
+/// when they select none or cannot be read, which oneharness refuses in its own
+/// words when the turn runs.
+pub(crate) fn harness_chain(configs: &[PathBuf], worktree: &Path) -> Vec<String> {
+    let Ok(layers) = load_layers(configs, false, worktree) else {
+        return Vec::new();
+    };
+    let selected = explain(&layers);
+    if selected.all.value == Some(true) {
+        let excluded = selected.exclude.value.unwrap_or_default();
+        return oneharness_core::domain::harness::all()
+            .iter()
+            .map(|spec| spec.id.to_string())
+            .filter(|id| !excluded.contains(id))
+            .collect();
+    }
+    selected.harnesses.value.unwrap_or_default()
+}
+
 /// A config oneharness would refuse is refused here first, naming what it said.
 fn unreadable(e: oneharness_core::errors::OneharnessError) -> Error {
     Error::provider_classified(

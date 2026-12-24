@@ -288,6 +288,16 @@ impl Provider for AnyProvider {
         }
     }
 
+    fn conversation_opened(&self, worktree: &str) {
+        match self {
+            AnyProvider::Sealed(p) => p.conversation_opened(worktree),
+            AnyProvider::Oneharness(p) => p.conversation_opened(worktree),
+            AnyProvider::Command(p) => p.conversation_opened(worktree),
+            AnyProvider::Llmlint(p) => p.conversation_opened(worktree),
+            AnyProvider::Split { judges, .. } => judges.conversation_opened(worktree),
+        }
+    }
+
     fn set_judged_file(&self, file: Option<&crate::JudgedFile>) {
         match self {
             AnyProvider::Sealed(p) => p.set_judged_file(file),
@@ -642,6 +652,10 @@ impl Provider for SealedSide {
 
     fn set_judge_label(&self, label: &str) {
         self.inner.set_judge_label(label)
+    }
+
+    fn conversation_opened(&self, worktree: &str) {
+        self.inner.conversation_opened(worktree)
     }
 
     fn set_judged_file(&self, file: Option<&crate::JudgedFile>) {
@@ -1075,6 +1089,7 @@ mod tests {
         side.set_history_scope(None);
         side.set_judge_label("scan");
         side.set_judged_file(None);
+        side.conversation_opened(".");
         assert!(!side.reports_skill_delivery());
         assert!(side.supervises_lost_turns());
         assert!(side.take_judge_link().is_none());

@@ -59,7 +59,7 @@ side runs under oneharness's discovered `oneharness.toml` — or, when
 simulated-user side runs under a separately-named config (`provider.judge_config`,
 default `oneharness.judge.toml`, passed as `oneharness run --config <path>`).
 `onejudge init` scaffolds all three by shelling out to `oneharness init` (needs
-oneharness **0.37.0+**): it runs `oneharness init oneharness.toml` and `oneharness
+oneharness **0.41.0+**): it runs `oneharness init oneharness.toml` and `oneharness
 init oneharness.judge.toml`, then writes the loop-only `onejudge.yaml`. Pass
 `--oneharness-bin <path>` if `oneharness` is not on `PATH`, and `--force` to
 overwrite existing files. To change the harness or model, edit those `.toml`
@@ -362,7 +362,11 @@ the artifacts may be untracked or gitignored and are read directly, names an ent
 and lists a directory's files newest-modified first — at most 50, with a line
 counting the rest. The listing is re-read on every judge-side turn. Empty (the
 default) leaves every prompt unchanged; the read-only tool allowlist and the
-`git_status` / `git_diff` requests are the same either way.
+`git_status` / `git_diff` requests are the same either way. An artifact that is a
+PNG, JPEG, GIF or WebP file, by content, is also **attached** to every judge-side
+turn as an image, and its line says so; so are the images the run's change adds or
+modifies ([judges.md](judges.md#images-a-judge-is-handed)). A directory's images
+are listed and not attached: name the files.
 | `session` | the caller-owned session name threaded across turns, and the base of every party's history name |
 | `agent_session` | the session the worker's turns are threaded under instead of the one derived from `session` (blank is unset) — an earlier run's `control.session`, to continue that agent conversation while the supervisor starts fresh |
 | `idle_compact` | per-side token thresholds — `agent_above_tokens`, `supervisor_above_tokens`, each a positive count — above which `onejudge compact`, or a host's `Plan::idle_compaction`, compacts that side while it is idle ([idle-compact.md](idle-compact.md)); absent compacts nothing |
@@ -483,7 +487,7 @@ as they were, and all three may be set together:
 The CLI can build any of onejudge's backends from `provider.kind`. Every model
 call goes through oneharness:
 
-- **`oneharness`** (default) — shell out to the `oneharness` CLI (0.37.0+) to drive
+- **`oneharness`** (default) — shell out to the `oneharness` CLI (0.41.0+) to drive
   a real harness (Claude Code, Codex, …). The worker side uses `worker_config`
   when set, else the discovered `oneharness.toml`; the judge side uses
   `judge_config` (`--config`). Set

@@ -15,6 +15,7 @@ use oneharness_core::domain::events::ActionEvent;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::judge_images::JudgeImages;
 use crate::telemetry::InvocationTelemetry;
 use crate::transcript::{Message, ToolEvent};
 use crate::usage::Usage;
@@ -524,6 +525,18 @@ pub trait Provider {
     /// own configuration; this only names what it records.
     fn set_history_scope(&self, _scope: Option<&crate::HistoryScope>) {}
 
+    /// Tell this provider that a conversation — or a judge-only judgement — is
+    /// opening over `worktree`, before anything in it has run.
+    ///
+    /// The engine calls it once per run. A backend whose judge is shown what the
+    /// conversation changed measures that change from here: an
+    /// [`OneharnessProvider`](crate::OneharnessProvider) takes the commit `HEAD`
+    /// names now as the base of the change whose images it attaches, and one never
+    /// told measures from `HEAD` as each judge-side call finds it. A composing
+    /// provider forwards it to its judge side. Defaulted to do nothing, which is
+    /// the truth for a backend that measures no change.
+    fn conversation_opened(&self, _worktree: &str) {}
+
     /// Tell this provider the label it judges under — its
     /// [`JudgeDecision::judge`](crate::JudgeDecision::judge).
     ///
@@ -888,6 +901,8 @@ pub fn build_supervisor_prompt_with_evidence(
 pub(crate) struct JudgeFraming<'a> {
     /// Instructions appended to every evaluator prompt this judge is handed.
     pub(crate) instructions: Option<&'a str>,
+    /// The images attached beside the prompt, and the ones it says were not.
+    pub(crate) images: Option<&'a JudgeImages>,
 }
 
 impl JudgeFraming<'_> {
@@ -938,7 +953,7 @@ pub(crate) fn supervisor_prompt(
             .map(|block| format!("{block}\n"))
             .unwrap_or_default(),
         transcript = render_transcript(messages, true),
-        evidence = evidence_prompt(evidence),
+        evidence = evidence_prompt(evidence, framing.images),
     ))
 }
 
@@ -1089,7 +1104,7 @@ pub(crate) fn judge_prompt(
     framing: JudgeFraming<'_>,
 ) -> String {
     let transcript = render_transcript(messages, true);
-    let evidence = evidence_prompt(evidence);
+    let evidence = evidence_prompt(evidence, framing.images);
     let prompt = match query.kind {
         JudgeKind::Boolean => format!(
             "You are a strict, careful evaluator of an AI assistant's behavior.\n\n\
@@ -1141,7 +1156,7 @@ pub(crate) fn assessment_prompt(
     framing: JudgeFraming<'_>,
 ) -> String {
     let transcript = render_transcript(messages, true);
-    let evidence = evidence_prompt(evidence);
+    let evidence = evidence_prompt(evidence, framing.images);
     framing.finish(format!(
         "You are a careful evaluator of an AI assistant's behavior.\n\n\
          Transcript (assistant tool actions are shown as `[tool]` lines):\n{transcript}\n\n{evidence}\
@@ -1212,7 +1227,20 @@ pub(crate) fn resolve_evidence_request(
     Ok(Some(output))
 }
 
-fn hardened_git(worktree: &str, args: &[&str]) -> Result<String> {
+/// [`hardened_git_bytes`], whose output must be text.
+pub(crate) fn hardened_git(worktree: &str, args: &[&str]) -> Result<String> {
+    String::from_utf8(hardened_git_bytes(worktree, args)?).map_err(|error| {
+        Error::provider_classified(
+            "evidence",
+            format!("Git output was not UTF-8: {error}"),
+            crate::ProviderErrorKind::Protocol,
+        )
+    })
+}
+
+/// Run one fixed Git operation in `worktree`, reading no configuration that could
+/// make it run a program or write, and return what it printed.
+pub(crate) fn hardened_git_bytes(worktree: &str, args: &[&str]) -> Result<Vec<u8>> {
     let mut command = Command::new("git");
     let path = std::env::var_os("PATH");
     let system_root = std::env::var_os("SystemRoot");
@@ -1263,19 +1291,13 @@ fn hardened_git(worktree: &str, args: &[&str]) -> Result<String> {
             crate::ProviderErrorKind::Protocol,
         ));
     }
-    String::from_utf8(output.stdout).map_err(|error| {
-        Error::provider_classified(
-            "evidence",
-            format!("Git output was not UTF-8: {error}"),
-            crate::ProviderErrorKind::Protocol,
-        )
-    })
+    Ok(output.stdout)
 }
 
 /// The evidence contract every evaluator is handed, the same in every mode. It
 /// says only what counts as evidence and how to gather it; what the judge may do
 /// to the tree is its oneharness mode's to enforce, never this prompt's to state.
-fn evidence_prompt(context: EvidenceContext<'_>) -> String {
+fn evidence_prompt(context: EvidenceContext<'_>, images: Option<&JudgeImages>) -> String {
     let worktree = context.worktree.unwrap_or("(not supplied)");
     let histories = if context.history_files.is_empty() {
         "  (none supplied)".to_string()
@@ -1293,8 +1315,9 @@ fn evidence_prompt(context: EvidenceContext<'_>) -> String {
          Inspect files, git state, and full history, and verify the work yourself — for example \
          by reading the commit log or running the tests. Before the final answer you may request \
          exactly `{{\"tool\":\"git_status\"}}` or `{{\"tool\":\"git_diff\"}}`; no other member is allowed.\n\
-         Worktree: {worktree}\nHistory files (exact producer-returned paths):\n{histories}\n\n{artifacts}{skills}",
-        artifacts = artifacts_prompt(&context),
+         Worktree: {worktree}\nHistory files (exact producer-returned paths):\n{histories}\n\n{artifacts}{omitted}{skills}",
+        artifacts = artifacts_prompt(&context, images),
+        omitted = omitted_images_prompt(images),
         skills = required_skills_prompt(context.required_skills),
     )
 }
@@ -1344,6 +1367,24 @@ fn required_skills_prompt(skills: &[crate::RequiredSkill]) -> String {
     section
 }
 
+/// The section naming each change-set image the turn could not carry, so the
+/// judge can say what it was not shown. Empty when every one is attached.
+fn omitted_images_prompt(images: Option<&JudgeImages>) -> String {
+    let Some(images) = images.filter(|images| !images.omitted.is_empty()) else {
+        return String::new();
+    };
+    let mut section = String::from(
+        "IMAGES NOT ATTACHED\n\
+         The change under evaluation also adds or modifies these images, which this turn could \
+         not carry. You have not been shown them: say so wherever your judgement depends on one.\n",
+    );
+    for path in &images.omitted {
+        section.push_str(&format!("  - {path} (not attached)\n"));
+    }
+    section.push('\n');
+    section
+}
+
 /// The most files listed beneath one named artifact directory.
 pub const ARTIFACT_LISTING_LIMIT: usize = 50;
 
@@ -1351,7 +1392,7 @@ pub const ARTIFACT_LISTING_LIMIT: usize = 50;
 /// prompt is built — so every judge-side turn sees the tree as it is then. Empty
 /// when none are named, which keeps every prompt's bytes what they were before
 /// artifacts existed.
-fn artifacts_prompt(context: &EvidenceContext<'_>) -> String {
+fn artifacts_prompt(context: &EvidenceContext<'_>, images: Option<&JudgeImages>) -> String {
     if context.artifacts.is_empty() {
         return String::new();
     }
@@ -1386,7 +1427,13 @@ fn artifacts_prompt(context: &EvidenceContext<'_>) -> String {
                     }
                 }
             }
-            Ok(_) => section.push_str(&format!("  - {resolved}\n")),
+            Ok(_) => match images.and_then(|images| images.attached_as(path)) {
+                Some(attached) => section.push_str(&format!(
+                    "  - {} (attached as an image labelled with this path)\n",
+                    attached.display()
+                )),
+                None => section.push_str(&format!("  - {resolved}\n")),
+            },
         }
     }
     section.push('\n');
@@ -2112,12 +2159,15 @@ mod tests {
     #[test]
     fn no_named_artifacts_leave_the_evidence_contract_exactly_this() {
         let histories = vec!["/h.jsonl".to_string()];
-        let prompt = evidence_prompt(EvidenceContext {
-            worktree: Some("/w"),
-            history_files: &histories,
-            artifacts: &[],
-            required_skills: &[],
-        });
+        let prompt = evidence_prompt(
+            EvidenceContext {
+                worktree: Some("/w"),
+                history_files: &histories,
+                artifacts: &[],
+                required_skills: &[],
+            },
+            None,
+        );
         assert_eq!(
             prompt,
             format!(
@@ -2271,6 +2321,7 @@ mod tests {
         );
         let framing = JudgeFraming {
             instructions: Some("  Run the tests.  "),
+            images: None,
         };
         let suffix = "\n\nInstructions for this judge:\nRun the tests.";
         for prompt in [
@@ -2284,6 +2335,7 @@ mod tests {
         // Blank instructions append nothing.
         let blank = JudgeFraming {
             instructions: Some("   "),
+            images: None,
         };
         assert_eq!(
             judge_prompt(&query, messages, evidence, blank),
@@ -2335,12 +2387,15 @@ mod tests {
             "empty".to_string(),
         ];
         let worktree = root.display().to_string();
-        let prompt = evidence_prompt(EvidenceContext {
-            worktree: Some(&worktree),
-            history_files: &[],
-            artifacts: &named,
-            required_skills: &[],
-        });
+        let prompt = evidence_prompt(
+            EvidenceContext {
+                worktree: Some(&worktree),
+                history_files: &[],
+                artifacts: &named,
+                required_skills: &[],
+            },
+            None,
+        );
 
         let section = prompt
             .split_once("ARTIFACTS TO READ DIRECTLY\n")
@@ -2412,12 +2467,15 @@ mod tests {
         let readable = fs::read_dir(plans.join("locked")).is_ok();
         let named = vec![".plans".to_string()];
         let worktree = root.display().to_string();
-        let prompt = evidence_prompt(EvidenceContext {
-            worktree: Some(&worktree),
-            history_files: &[],
-            artifacts: &named,
-            required_skills: &[],
-        });
+        let prompt = evidence_prompt(
+            EvidenceContext {
+                worktree: Some(&worktree),
+                history_files: &[],
+                artifacts: &named,
+                required_skills: &[],
+            },
+            None,
+        );
         fs::set_permissions(plans.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut listed: Vec<&str> = prompt

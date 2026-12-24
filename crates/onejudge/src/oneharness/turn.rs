@@ -61,6 +61,9 @@ pub(crate) struct TurnSpec {
     /// Repository skills, by name, oneharness must deliver into the harness's
     /// context and record on the result. Worker side only.
     pub(crate) required_skills: Vec<String>,
+    /// The absolute path of each image attached to the turn, in order; oneharness
+    /// labels each with it. Judge side only.
+    pub(crate) images: Vec<PathBuf>,
     /// The prompt this turn sends.
     pub(crate) prompt: String,
 }
@@ -84,6 +87,7 @@ pub(crate) fn request(spec: &TurnSpec) -> RunRequest {
         control: spec.control,
         mode: spec.mode,
         required_skills: spec.required_skills.clone(),
+        images: spec.images.clone(),
         // An owned value, so the `--prompt-file -` hop that exists only to keep a
         // long transcript off the OS argv disappears; oneharness moves a large
         // prompt off the *harness's* argv itself (`LARGE_INPUT_THRESHOLD`).
@@ -166,6 +170,11 @@ pub(crate) fn argv(spec: &TurnSpec) -> Vec<String> {
         args.push("--require-skill".into());
         args.push(name.clone());
     }
+    // Repeatable, in the order the judge is to be shown them.
+    for image in &spec.images {
+        args.push("--image".into());
+        args.push(image.display().to_string());
+    }
     args
 }
 
@@ -224,6 +233,7 @@ mod tests {
             "--require-skill",
             Some(("required_skills", |r| !r.required_skills.is_empty())),
         ),
+        ("--image", Some(("images", |r| !r.images.is_empty()))),
         (
             "--prompt-file",
             Some(("prompt", |r| {
@@ -253,6 +263,7 @@ mod tests {
             control: true,
             mode: Some(PermissionMode::ReadOnly),
             required_skills: vec!["run-e2e".into(), "migrate".into()],
+            images: vec!["/work/before.png".into(), "/work/after.png".into()],
             prompt: "the whole transcript".into(),
         }
     }
@@ -368,6 +379,19 @@ mod tests {
             .collect();
         assert_eq!(skills, ["run-e2e", "migrate"]);
         assert_eq!(request(&spec).required_skills, ["run-e2e", "migrate"]);
+    }
+
+    #[test]
+    fn images_are_one_flag_per_path_in_order_on_both_renderings() {
+        let spec = populated();
+        let argv = argv(&spec);
+        let images: Vec<&String> = argv
+            .windows(2)
+            .filter(|w| w[0] == "--image")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(images, ["/work/before.png", "/work/after.png"]);
+        assert_eq!(request(&spec).images, spec.images);
     }
 
     #[test]

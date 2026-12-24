@@ -9,10 +9,10 @@ already finished the wrong work.
 oneharness 0.6.14 provides the lever: `oneharness run --control` opens a unix
 socket for the run's lifetime, and a **separate** `oneharness interrupt` process
 aborts the in-flight turn and delivers a replacement message in one operation.
-onejudge's advertised CLI floor is **0.37.0+** — the first release writing
-report schema `0.20`, the one the pinned `oneharness-core` parses, and the
-first accepting `run --require-skill`. It also
-carries `run-started` history openings and accepts repeated `run --config`
+onejudge's advertised CLI floor is **0.41.0+** — the first release
+labelling each `run --image` with its path at full resolution. It writes report
+schema `0.20`, the one the pinned `oneharness-core` parses, accepts
+`run --require-skill`, carries `run-started` history openings and accepts repeated `run --config`
 (onejudge layers its defaults under the side's own config). The two crates version
 independently; never read one number off the other.
 
@@ -134,6 +134,10 @@ same pair for the supervisor turn, answered independently — a judge harness wi
 control mechanism leaves the worker's address open and standing. The reason is quoted from oneharness's own refusal wherever
 there is one, because it names the harness, the run shape, or the control-capable
 alternatives a supervisor would use to route around it:
+
+A supervisor turn that **carries images** ([judges.md](judges.md#images-a-judge-is-handed))
+cannot be controlled: it keeps its images and runs without control,
+`supervisor_control_unavailable` says so, and a note to it is delivered when it ends.
 
 ```json
 "control": null,

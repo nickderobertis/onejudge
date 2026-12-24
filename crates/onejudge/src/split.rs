@@ -87,6 +87,11 @@ impl<S: Provider, J: Provider> Provider for SplitProvider<S, J> {
         self.judge.set_judge_label(label);
     }
 
+    // Only the judge side is shown what the conversation changed.
+    fn conversation_opened(&self, worktree: &str) {
+        self.judge.conversation_opened(worktree);
+    }
+
     // Only the judge side judges a judge-only run's material.
     fn set_judged_file(&self, file: Option<&crate::JudgedFile>) {
         self.judge.set_judged_file(file);
