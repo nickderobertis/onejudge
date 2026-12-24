@@ -29,7 +29,13 @@ impl ChangeBase {
     /// measured from the empty tree.
     pub(crate) fn of(worktree: &str) -> Result<Option<Self>> {
         if let Err(error) = hardened_git(worktree, &["rev-parse", "--show-cdup"]) {
-            return if error.to_string().contains("not a git repository") {
+            // Git 2.56 words a `.git` file whose repository is gone differently.
+            let said = error.to_string();
+            let in_none = [
+                "not a git repository",
+                "gitfile does not point to a valid repository",
+            ];
+            return if in_none.iter().any(|words| said.contains(words)) {
                 Ok(None)
             } else {
                 Err(error)
