@@ -1275,6 +1275,7 @@ name = "onejudge"
 version = "0.30.0"
 dependencies = [
  "clap",
+ "oneharness",
  "oneharness-core",
  "onemessagebus",
  "rustix",

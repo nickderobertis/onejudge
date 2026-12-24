@@ -6,7 +6,8 @@
   never the reverse; its `lint` refuses an edge drawn back.
 - **Its own tests never spawn a double.** Unit tests and the wire-shape and
   generated-schema drift suites only; anything driving a subprocess belongs in
-  `onejudge-e2e` or `onejudge-cli-e2e`.
+  `onejudge-e2e` or `onejudge-cli-e2e`. `tests/judge_images.rs` is the exception: it
+  spawns only itself, as the harness and as the released `oneharness` CLI.
 - **Feature names are published.** `cli`, `skill` and `sdk-schema` are what
   consumers enable (`cargo install onejudge --features cli`); renaming or removing
   one is a breaking change.
