@@ -226,6 +226,14 @@ fn main() {
         control::run_harness(sink);
     }
 
+    // The release this double says it is, for a journey about one onejudge refuses.
+    if argv == ["--version"] {
+        let version = std::env::var("ONEJUDGE_FAKE_ONEHARNESS_VERSION")
+            .unwrap_or_else(|_| emit_error("--version needs ONEJUDGE_FAKE_ONEHARNESS_VERSION"));
+        println!("oneharness {version}");
+        return;
+    }
+
     if std::env::var_os(engine::ENGINE_ENV).is_some() {
         engine::run(&argv);
     }
