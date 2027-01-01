@@ -1870,6 +1870,7 @@ fn noted(
 
 /// Written once the engine has read the worker's last scripted activity, which
 /// can be after the worker's turn published `held`.
+#[cfg(unix)] // only the interrupt journeys use it
 fn activity_observed(held: &Path) -> PathBuf {
     held.with_extension("observed")
 }
