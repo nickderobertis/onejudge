@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.1](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.31.0...onejudge-v0.31.1) - 2027-01-01
+
+### Fixed
+
+- *(deps)* link the oneharness-core that records file changes ([#331](https://github.com/nickderobertis/onejudge/pull/331))
+
 ## [0.31.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.30.0...onejudge-v0.31.0) - 2026-12-24
 
 ### Added
