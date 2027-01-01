@@ -16,15 +16,21 @@
 //! invocation of the double:
 //!
 //! * `[[reply:TEXT]]` — the turn's text. Defaults to `ok`.
+//! * `[[reply-resumed:TEXT]]` — the text of a turn on a resumed thread instead,
+//!   so a conversation's turns differ and the engine does not settle it as a
+//!   repeated exchange.
 //! * `[[await-turns:N]]` — before completing, wait until this **process** has
 //!   started `N` turns, bounded by the double's wait limit. Turns served by two
 //!   different servers can never satisfy it, so a run that reaches the end of
 //!   it on time ran its turns concurrently on one process.
 //! * `[[record-harness:PATH]]` — append one JSON line per completed turn:
-//!   `{"argv", "server_pid", "thread", "turns_started"}`, the last being how
-//!   many turns this process had started when the turn completed.
+//!   `{"argv", "server_pid", "thread", "turns_started", "opening"}`.
+//!   `turns_started` is how many turns this process had started when the turn
+//!   completed, and `opening` the request that last opened the thread:
+//!   `{"method", "exclude_turns"}`.
 //! * `[[app-server-exit]]` — exit as soon as the turn has started, as a server
-//!   that crashes under a live turn does.
+//!   that crashes under a live turn does. `[[app-server-exit-on-resume]]` does
+//!   so only for a turn on a resumed thread.
 //!
 //! The server exits on its own once it has served a connection and then held
 //! none for [`IDLE_EXIT`]: the pool would stop it after its linger, but only a
@@ -33,7 +39,7 @@
 //! one sets [`CODEX_IDLE_EXIT_ENV`] past what it waits, so the server outlasting
 //! the wait is the sweeper's absence rather than this double's own exit.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -41,7 +47,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use onejudge_test_doubles::CODEX_IDLE_EXIT_ENV;
@@ -67,6 +73,21 @@ const MESSAGE_LIMIT: u64 = 16 * 1024 * 1024;
 /// that never sends `\r\n` from growing this process's memory.
 const HEADER_LINE_LIMIT: u64 = 8 * 1024;
 
+/// What this server answers `initialize` with, in the shape Codex writes. The
+/// release is one oneharness knows to take `excludeTurns`, which it does not
+/// send a server that names none.
+const USER_AGENT: &str = "oneharness/0.177.4 (onejudge fake)";
+
+/// The request a client last opened a thread with.
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "method")]
+enum Opening {
+    #[serde(rename = "thread/start")]
+    Started,
+    #[serde(rename = "thread/resume")]
+    Resumed { exclude_turns: bool },
+}
+
 struct Server {
     argv: Vec<String>,
     connections: AtomicUsize,
@@ -74,7 +95,7 @@ struct Server {
     turns_started: AtomicUsize,
     next_thread: AtomicUsize,
     /// Every thread a connection opened or rejoined: a turn may only name one.
-    threads: Mutex<HashSet<String>>,
+    threads: Mutex<HashMap<String, Opening>>,
     wait_limit: Duration,
 }
 
@@ -93,7 +114,7 @@ pub fn run(argv: &[String], wait_limit: Duration) -> ! {
         served: AtomicUsize::new(0),
         turns_started: AtomicUsize::new(0),
         next_thread: AtomicUsize::new(1),
-        threads: Mutex::new(HashSet::new()),
+        threads: Mutex::new(HashMap::new()),
         wait_limit,
     });
     let watcher = Arc::clone(&server);
@@ -416,6 +437,8 @@ struct OpenParams {
 struct ResumeParams {
     thread_id: String,
     #[serde(default)]
+    exclude_turns: bool,
+    #[serde(default)]
     model: Option<String>,
 }
 
@@ -472,18 +495,23 @@ fn handle(server: &Server, writer: &Writer, envelope: Envelope) -> Result<(), St
         )
     };
     match Request::parse(&envelope.method, envelope.params)? {
-        Request::Initialize => reply(json!({"userAgent": "onejudge-fake-codex-app-server"})),
+        Request::Initialize => reply(json!({"userAgent": USER_AGENT})),
         Request::ThreadStart(OpenParams { model, .. }) => {
             let thread = format!(
                 "fake-thread-{}-{}",
                 std::process::id(),
                 server.next_thread.fetch_add(1, Ordering::SeqCst)
             );
-            reply(opened(server, thread, model));
+            reply(opened(server, thread, Opening::Started, model));
         }
         // Codex rejoins a stored thread by the id it is named.
-        Request::ThreadResume(ResumeParams { thread_id, model }) => {
-            reply(opened(server, thread_id, model));
+        Request::ThreadResume(ResumeParams {
+            thread_id,
+            exclude_turns,
+            model,
+        }) => {
+            let opening = Opening::Resumed { exclude_turns };
+            reply(opened(server, thread_id, opening, model));
         }
         Request::TurnStart(params) => turn(server, writer, params, reply)?,
         Request::ThreadUnsubscribe(ThreadParams { thread_id }) => {
@@ -491,7 +519,8 @@ fn handle(server: &Server, writer: &Writer, envelope: Envelope) -> Result<(), St
                 .threads
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .remove(&thread_id);
+                .remove(&thread_id)
+                .is_some();
             reply(json!({"status": if held { "unsubscribed" } else { "notLoaded" }}));
         }
         Request::ThreadLoadedList => {
@@ -499,7 +528,7 @@ fn handle(server: &Server, writer: &Writer, envelope: Envelope) -> Result<(), St
                 .threads
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .iter()
+                .keys()
                 .cloned()
                 .collect();
             reply(json!({"data": threads, "nextCursor": null}));
@@ -509,12 +538,12 @@ fn handle(server: &Server, writer: &Writer, envelope: Envelope) -> Result<(), St
 }
 
 /// Hold `thread` open and answer for it under the model the client asked for.
-fn opened(server: &Server, thread: String, model: Option<String>) -> Value {
+fn opened(server: &Server, thread: String, opening: Opening, model: Option<String>) -> Value {
     server
         .threads
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .insert(thread.clone());
+        .insert(thread.clone(), opening);
     let mut result = json!({"thread": {"id": thread}});
     if let Some(model) = model {
         result["model"] = json!(model);
@@ -529,16 +558,13 @@ fn turn(
     reply: impl FnOnce(Value),
 ) -> Result<(), String> {
     let TurnParams { thread_id, input } = params;
-    let known = server
+    let opening = server
         .threads
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .contains(&thread_id);
-    if !known {
-        return Err(format!(
-            "turn/start names thread {thread_id}, which no client opened"
-        ));
-    }
+        .get(&thread_id)
+        .copied()
+        .ok_or_else(|| format!("turn/start names thread {thread_id}, which no client opened"))?;
     if input.is_empty() {
         return Err(format!("turn/start on {thread_id} carries no input"));
     }
@@ -555,7 +581,10 @@ fn turn(
         &json!({"jsonrpc": "2.0", "method": "turn/started",
             "params": {"threadId": thread_id, "turn": {"id": turn_id}}}),
     );
-    if prompt.contains("[[app-server-exit]]") {
+    let resumed = matches!(opening, Opening::Resumed { .. });
+    if prompt.contains("[[app-server-exit]]")
+        || (resumed && prompt.contains("[[app-server-exit-on-resume]]"))
+    {
         std::process::exit(1);
     }
     if let Some(wanted) = super::marker(&prompt, "await-turns") {
@@ -567,13 +596,18 @@ fn turn(
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    let text = super::marker(&prompt, "reply").unwrap_or_else(|| "ok".to_string());
+    let text = resumed
+        .then(|| super::marker(&prompt, "reply-resumed"))
+        .flatten()
+        .or_else(|| super::marker(&prompt, "reply"))
+        .unwrap_or_else(|| "ok".to_string());
     if let Some(path) = super::marker(&prompt, "record-harness") {
         let line = json!({
             "argv": server.argv,
             "server_pid": std::process::id(),
             "thread": thread_id,
             "turns_started": server.turns_started.load(Ordering::SeqCst),
+            "opening": opening,
         });
         let mut file = std::fs::OpenOptions::new()
             .create(true)

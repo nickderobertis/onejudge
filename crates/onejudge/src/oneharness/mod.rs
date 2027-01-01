@@ -17,7 +17,7 @@
 //! onejudge's history default layered beneath it. Scaffold both with `onejudge
 //! init` (which shells out to `oneharness init`).
 //!
-//! It targets **oneharness v0.42.1+**, the first release writing the
+//! It targets **oneharness v0.44.0+**, the first release writing the
 //! report schema the linked core parses. It labels each `run --image` with its
 //! path at full resolution and accepts `run --require-skill`. Its `run-started` stream line announces
 //! each candidate's history before its events. Older streams remain readable,
@@ -115,12 +115,13 @@ use report::{parse_report, parse_report_value, ControlSocket, Invocation};
 use turn::TurnSpec;
 
 /// The oldest `oneharness` **CLI** this build works against, as told to an
-/// operator: the first release that labels each `run --image` with its path and
+/// operator: the first release writing the report schema this crate's linked
+/// `oneharness-core` parses. It labels each `run --image` with its path and
 /// delivers it at full resolution, which every judge-side turn with images relies
-/// on ([`OneharnessProvider::require_labelled_images`] refuses an older one). It
-/// accepts `run --require-skill` and repeated `run --config`, writes the report
-/// schema this crate's linked `oneharness-core` parses, and opens a stream with
-/// `run-started`, without which there is no [`crate::Observation::HistoryBegun`].
+/// on ([`OneharnessProvider::require_labelled_images`] refuses an older one),
+/// accepts `run --require-skill` and repeated `run --config`, and opens a stream
+/// with `run-started`, without which there is no
+/// [`crate::Observation::HistoryBegun`].
 ///
 /// One source for every message the CLI prints, and drift-gated in `cli/mod.rs`'s
 /// tests against the linked core's own report schema and against the prose that
@@ -137,7 +138,7 @@ use turn::TurnSpec;
 /// report changed. The linked core may be newer than the one this floor embeds
 /// so long as both write the same report schema: what ties the two is
 /// `MIN_ONEHARNESS_REPORT_SCHEMA`, and the gate below is written against that.
-pub(crate) const MIN_ONEHARNESS: &str = "0.42.1";
+pub(crate) const MIN_ONEHARNESS: &str = "0.44.0";
 
 /// The default judge/simulated-user oneharness config filename.
 const DEFAULT_JUDGE_CONFIG: &str = "oneharness.judge.toml";

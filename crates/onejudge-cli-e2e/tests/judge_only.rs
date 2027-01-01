@@ -913,7 +913,7 @@ fn a_oneharness_that_labels_no_image_is_refused_before_it_is_handed_one() {
     assert_eq!(ran.code, Some(2), "{}", ran.stderr);
     assert!(
         ran.stderr.contains("reports version `oneharness 0.40.11`")
-            && ran.stderr.contains("0.42.1 or newer"),
+            && ran.stderr.contains("0.44.0 or newer"),
         "{}",
         ran.stderr
     );
