@@ -17,9 +17,9 @@
 //! onejudge's history default layered beneath it. Scaffold both with `onejudge
 //! init` (which shells out to `oneharness init`).
 //!
-//! It targets **oneharness v0.41.0+**, the first release labelling each
-//! `run --image` with its path at full resolution. It writes the report schema the
-//! linked core parses and accepts `run --require-skill`. Its `run-started` stream line announces
+//! It targets **oneharness v0.42.1+**, the first release writing the
+//! report schema the linked core parses. It labels each `run --image` with its
+//! path at full resolution and accepts `run --require-skill`. Its `run-started` stream line announces
 //! each candidate's history before its events. Older streams remain readable,
 //! but emit no history opening. The CLI also accepts the repeated `run --config`
 //! that layers onejudge's defaults beneath each side's own configuration.
@@ -137,7 +137,7 @@ use turn::TurnSpec;
 /// report changed. The linked core may be newer than the one this floor embeds
 /// so long as both write the same report schema: what ties the two is
 /// `MIN_ONEHARNESS_REPORT_SCHEMA`, and the gate below is written against that.
-pub(crate) const MIN_ONEHARNESS: &str = "0.41.0";
+pub(crate) const MIN_ONEHARNESS: &str = "0.42.1";
 
 /// The default judge/simulated-user oneharness config filename.
 const DEFAULT_JUDGE_CONFIG: &str = "oneharness.judge.toml";

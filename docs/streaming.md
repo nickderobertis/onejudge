@@ -14,8 +14,10 @@ Both directions share these NDJSON envelopes, one JSON object per line:
 {"type":"result", "report":{…}}
 ```
 
-The inbound grammar is `(run-started | event)* result EOF`: a history-enabled
-candidate announces its address before its events. The outward grammar is
+The inbound grammar is `(run-started | codex-reindex | event)* result EOF`: a
+history-enabled candidate announces its address before its events, and a
+`codex-reindex` line, which says Codex is slow to start because it is rebuilding
+its thread index, is read and passed over. The outward grammar is
 `(event | judge_tool)* result EOF`; history openings are delivered through the
 library's observations, while outward `judge_tool` lines describe judge activity.
 
@@ -56,7 +58,7 @@ and then writes a line onejudge cannot model fails the run with a classified
 vacuously empty turn:
 
 - a line that is not valid JSON, or is JSON but not an object;
-- a `type` other than `run-started` / `event` / `result`, or a non-string `type`;
+- a `type` other than `run-started` / `codex-reindex` / `event` / `result`, or a non-string `type`;
 - an `event` line with no `event` object, or one that is not a tool event;
 - a `result` line with no `report` object;
 - a stream that ends before its `result` line;

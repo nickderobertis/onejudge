@@ -85,6 +85,14 @@
 //!   block, which oneharness normalizes into the worker's own `message` /
 //!   `reasoning` event. Repeatable, and interleaved with `[[event:…]]` in the
 //!   order the markers appear.
+//! * `[[shell:CMD]]` (streamed) — really run `CMD` in the turn's directory with
+//!   the platform's shell, between a `Bash` tool call for it and the
+//!   `tool_result` carrying its output. Repeatable, in order with `[[event:…]]`.
+//! * `[[await-snapshot]]` (worker turns) — before any activity, wait until
+//!   oneharness has read the directory as the turn found it, which it does beside
+//!   the turn: a `[[shell:…]]` change made sooner would be part of what it found.
+//!   The journey gives the run a temporary directory of its own, where
+//!   oneharness keeps that reading.
 //! * `[[stream-wait:PATH]]` — after the events, block until `PATH` exists. A
 //!   consumer that only saw the events when the turn *ended* would never create
 //!   it, so this is what makes incremental delivery provable rather than assumed.
@@ -425,6 +433,9 @@ fn main() {
                 r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"j{index}","content":"ran"}}]}}}}"#
             ));
         }
+        if !evaluator && prompt.contains("[[await-snapshot]]") {
+            await_snapshot();
+        }
         let mut calls = 0;
         for (kind, text) in &events {
             let block = match kind {
@@ -432,7 +443,7 @@ fn main() {
                 Activity::Think => {
                     format!(r#"{{"type":"thinking","thinking":{}}}"#, json_string(text))
                 }
-                Activity::Event => {
+                Activity::Event | Activity::Shell => {
                     let block = format!(
                         r#"{{"type":"tool_use","id":"t{calls}","name":"Bash","input":{{"command":{}}}}}"#,
                         json_string(text)
@@ -444,7 +455,12 @@ fn main() {
             emit(&format!(
                 r#"{{"type":"assistant","message":{{"content":[{block}]}}}}"#
             ));
-            if let (Activity::Event, Some(output)) = (kind, marker(&prompt, "tool-output")) {
+            let output = match kind {
+                Activity::Event => marker(&prompt, "tool-output"),
+                Activity::Shell => Some(run_shell(text)),
+                Activity::Say | Activity::Think => None,
+            };
+            if let Some(output) = output {
                 emit(&format!(
                     r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t{}","content":{}}}]}}}}"#,
                     calls - 1,
@@ -1313,6 +1329,8 @@ fn marker(text: &str, name: &str) -> Option<String> {
 enum Activity {
     /// `[[event:CMD]]`: a `Bash` tool call running `CMD`.
     Event,
+    /// `[[shell:CMD]]`: a `Bash` tool call that really runs `CMD`.
+    Shell,
     /// `[[say:TEXT]]`: visible text.
     Say,
     /// `[[think:TEXT]]`: a reasoning block.
@@ -1320,19 +1338,25 @@ enum Activity {
 }
 
 impl Activity {
-    const ALL: [Activity; 3] = [Activity::Event, Activity::Say, Activity::Think];
+    const ALL: [Activity; 4] = [
+        Activity::Event,
+        Activity::Shell,
+        Activity::Say,
+        Activity::Think,
+    ];
 
     fn marker(self) -> &'static str {
         match self {
             Activity::Event => "event",
+            Activity::Shell => "shell",
             Activity::Say => "say",
             Activity::Think => "think",
         }
     }
 }
 
-/// The worker's scripted activity — every `[[event:CMD]]`, `[[say:TEXT]]` and
-/// `[[think:TEXT]]` in `text` — as `(kind, value)` in the order it appears.
+/// The worker's scripted activity — every `[[event:CMD]]`, `[[shell:CMD]]`,
+/// `[[say:TEXT]]` and `[[think:TEXT]]` in `text` — as `(kind, value)` in the order it appears.
 fn activity(text: &str) -> Vec<(Activity, String)> {
     let mut found: Vec<(usize, Activity, String)> = Vec::new();
     for kind in Activity::ALL {
@@ -1427,6 +1451,56 @@ fn wait_for(path: &Path) {
                 path.display()
             );
             std::process::exit(3);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Run `command` with the platform's shell and return what it printed.
+fn run_shell(command: &str) -> String {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    let output = std::process::Command::new(shell)
+        .args([flag, command])
+        .output()
+        .unwrap_or_else(|e| fail(&format!("could not run `{command}`: {e}")));
+    if !output.status.success() {
+        fail(&format!("`{command}` failed: {output:?}"));
+    }
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Block until oneharness has noted a first snapshot of the turn's directory,
+/// which it does in a `taken` file beside the snapshot; see `[[await-snapshot]]`.
+fn await_snapshot() {
+    let temp = std::env::temp_dir();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        let taken = std::fs::read_dir(&temp)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("oneharness-file-changes-")
+            })
+            .any(|entry| {
+                std::fs::read_to_string(entry.path().join("taken"))
+                    .is_ok_and(|taken| !taken.is_empty())
+            });
+        if taken {
+            return;
+        }
+        if Instant::now() >= deadline {
+            fail(&format!(
+                "oneharness took no snapshot under {} within {WAIT_LIMIT:?}",
+                temp.display()
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -57,6 +57,7 @@ pub(crate) fn result(harness_id: &str, text: &str) -> RunResult {
         error: None,
         overlay_env: std::collections::BTreeMap::new(),
         overlay_timings: None,
+        codex_reindex: None,
         skills: Vec::new(),
         skills_invoked: None,
         domain: None,

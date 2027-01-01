@@ -42,8 +42,8 @@ const DEFAULT_CONFIG: &str = "onejudge.yaml";
 pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 
 /// The oneharness **report schema** the [`MIN_ONEHARNESS`] CLI writes, read off
-/// the `oneharness-core` that release embeds (`oneharness` 0.41.0 depends on
-/// `^0.44.0`, whose `domain::report::SCHEMA_VERSION` is `0.20`). The gate holds
+/// the `oneharness-core` that release embeds (`oneharness` 0.42.1 depends on
+/// `^0.46.0`, whose `domain::report::SCHEMA_VERSION` is `0.21`). The gate holds
 /// the linked core's declared schema equal to it (see [`MIN_ONEHARNESS`] for why
 /// the schema, not a version, is what ties the two), so a relink that moves the
 /// report fails until the floor and this constant follow.
@@ -52,13 +52,14 @@ pub const STARTER_CONFIG: &str = include_str!("starter.yaml");
 /// operator sees names a schema, and a second number in a CLI message would be
 /// one more copy to drift.
 #[cfg(test)]
-const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.20";
+const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.21";
 
 /// The oldest `oneharness-core` this crate may be built against: the first
-/// release that labels each attached image with its path, delivers it at full
-/// resolution and says how many a chain carries (`io::lean::images_fitting`),
-/// which a judge's images are built on, and one every engine linking onejudge must
-/// share. It parses report schema `0.20`, the one [`MIN_ONEHARNESS`] writes. From
+/// release that records what a turn changed on disk (`files_changed` events), and
+/// one every engine linking onejudge must share. It parses report schema `0.21`,
+/// the one [`MIN_ONEHARNESS`] writes. From 0.44.0 it labels each attached image
+/// with its path, delivers it at full resolution and says how many a chain
+/// carries (`io::lean::images_fitting`), which a judge's images are built on. From
 /// 0.42.1 it resumes a sealed conversation's later turns in their session (below
 /// it a sealed second turn fails "No conversation found"). From 0.40.0 it has the sealed sandbox and carries
 /// domain export (`Domain::export`,
@@ -78,7 +79,7 @@ const MIN_ONEHARNESS_REPORT_SCHEMA: &str = "0.20";
 /// layered config list and per-run history pointer reader. The manifest requirement is held to it by
 /// the gate below.
 #[cfg(test)]
-const MIN_ONEHARNESS_CORE: &str = "0.44.0";
+const MIN_ONEHARNESS_CORE: &str = "0.47.0";
 
 /// Errors surfaced by the CLI. Config/validation problems are separated from IO
 /// and engine failures so the entrypoint can exit with a fitting code.
