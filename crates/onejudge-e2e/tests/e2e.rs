@@ -1252,6 +1252,26 @@ fn a_declared_streaming_provider_that_degrades_to_a_bare_report_still_runs() {
 }
 
 #[test]
+fn a_codex_reindex_line_is_passed_over_and_the_turn_still_streams() {
+    let provider = streaming_oneharness();
+    let mut seen = Vec::new();
+    let outcome = Engine::new(&provider, settings())
+        .run_streaming(
+            &Conversation::single_turn(
+                skill_with("[[reply:indexed]][[event:ls]][[stream-reindex]]"),
+                "go",
+            ),
+            &mut |event| {
+                seen.push(event.event.kind.clone());
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+    assert_eq!(seen, ["tool_call"]);
+    assert_eq!(outcome.transcript.messages[1].content, "indexed");
+}
+
+#[test]
 fn a_malformed_stream_fails_loudly_with_a_named_protocol_error() {
     for (marker, needle) in [
         ("[[stream-garbage]]", "was not valid JSON"),

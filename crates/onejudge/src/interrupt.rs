@@ -112,8 +112,9 @@ pub(crate) struct Watch<'a> {
 struct State {
     ended: bool,
     observed: Observed,
-    /// Every event observed of the turn, of any kind: the turn's activity, which
-    /// is what says a refused redirect has something new to be tried against.
+    /// Every event observed of the turn but what it changed on disk: the turn's
+    /// activity, which is what says a refused redirect has something new to be
+    /// tried against.
     activity: u64,
 }
 
@@ -182,6 +183,11 @@ impl<'a> Watch<'a> {
     /// Fold one event the engine's sink observed into what a redirect is
     /// measured against.
     pub(crate) fn observe(&self, event: &ActionEvent) {
+        // Read off the disk beside the turn and often delivered once it has
+        // ended, so it says nothing about whether the turn can take a redirect.
+        if event.kind == oneharness_core::domain::file_changes::KIND {
+            return;
+        }
         let mut state = self.state();
         state.activity += 1;
         if crate::oneharness::tool_event(event).is_some() {

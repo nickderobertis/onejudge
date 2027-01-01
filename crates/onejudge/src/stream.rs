@@ -9,7 +9,7 @@
 //! from the `spawn + wait` shell in [`oneharness`](crate::OneharnessProvider), so
 //! every protocol decision below is unit-tested directly.
 //!
-//! The grammar is exactly `(run-started | event)* result EOF`. Loudness is the point: a provider
+//! The grammar is exactly `(run-started | codex-reindex | event)* result EOF`. Loudness is the point: a provider
 //! that declared streaming and then departs from it — bad JSON, a `type` this
 //! build has no rule for, a stream that stops before its terminal line, or *any*
 //! content after that line — fails with a classified
@@ -53,6 +53,9 @@ enum StreamLine {
     /// A live normalized event, exactly as oneharness declared it.
     Event(ActionEvent),
     HistoryBegun(oneharness_core::io::run::RunBegun),
+    /// Codex rebuilding its thread index before its turn: a reason the turn is
+    /// slow to start, and nothing the worker did.
+    CodexReindex,
     /// The terminal report.
     Report(Value),
 }
@@ -101,6 +104,7 @@ pub(crate) fn read_stream(
                     return Ok(StreamOutcome::Aborted);
                 }
             }
+            StreamLine::CodexReindex => {}
             StreamLine::Event(event) => {
                 let flow = on_event(HarnessEvent::Action(&event));
                 events.extend(tool_event(&event));
@@ -109,7 +113,7 @@ pub(crate) fn read_stream(
                 }
             }
             StreamLine::Report(report) => {
-                // The grammar is `(run-started | event)* result EOF`. Keep reading so EOF is
+                // The grammar is `(run-started | codex-reindex | event)* result EOF`. Keep reading so EOF is
                 // actually checked — that both proves nothing followed the terminal
                 // line and drains the pipe, so a child that keeps writing can still
                 // exit rather than block on a full one.
@@ -184,6 +188,7 @@ fn parse_line(op: &str, line: &str) -> Result<StreamLine> {
     })?;
     match envelope {
         RunStreamEnvelope::RunStarted(begun) => Ok(StreamLine::HistoryBegun(begun)),
+        RunStreamEnvelope::CodexReindex(_) => Ok(StreamLine::CodexReindex),
         RunStreamEnvelope::Event { event } => Ok(StreamLine::Event(event)),
         // Re-take the report from the raw line: the envelope has already proven it
         // is a well-formed report, and the report reader owns which candidate in it
@@ -285,7 +290,7 @@ mod tests {
 
     #[test]
     fn anything_after_the_terminal_result_is_rejected() {
-        // `(run-started | event)* result EOF`: once the result has landed the exchange is over, so
+        // `(run-started | codex-reindex | event)* result EOF`: once the result has landed the exchange is over, so
         // a further event, a second result, and an unmodelled envelope are all the
         // same violation — a provider that is not speaking this protocol.
         let result = result_line("done");

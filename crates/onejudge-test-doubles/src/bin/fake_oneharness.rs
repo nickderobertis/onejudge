@@ -70,6 +70,7 @@
 //! `[[stream-wait:PATH]]` blocks before the terminal line until `PATH` exists (so
 //! a test can prove its events really arrived *during* the turn, and a build that
 //! buffered them deadlocks into a loud timeout instead of passing),
+//! `[[stream-reindex]]` announces a Codex thread-index rebuild before the events,
 //! `[[stream-bare]]` writes the bare report a degraded run writes,
 //! `[[stream-garbage]]` a non-JSON line, `[[stream-unknown]]` an envelope type the
 //! protocol does not model, `[[stream-truncate]]` ends after the events with no
@@ -604,6 +605,7 @@ fn base_result(harness_id: &str) -> RunResult {
         error: None,
         overlay_env: std::collections::BTreeMap::new(),
         overlay_timings: None,
+        codex_reindex: None,
         skills: Vec::new(),
         skills_invoked: None,
         domain: None,
@@ -782,6 +784,13 @@ fn emit_stream(system: &str, report: &Value) {
     if system.contains("[[stream-garbage]]") {
         write_raw("not json at all\n");
         return;
+    }
+    if system.contains("[[stream-reindex]]") {
+        write_line(&json!({
+            "type": "codex-reindex",
+            "harness_id": "codex",
+            "reindex": { "reason": "helper_timeout", "real_index_bytes": 1 },
+        }));
     }
     let events = report["results"]
         .as_array()

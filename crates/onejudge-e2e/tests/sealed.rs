@@ -751,10 +751,16 @@ struct Embedded {
 
 /// Drive `plan` through the seam an embedder drives.
 fn embed(plan: Plan) -> Embedded {
+    embed_watched(plan, |_| {})
+}
+
+/// [`embed`], with `watch` handed each observation as it arrives.
+fn embed_watched(plan: Plan, mut watch: impl FnMut(&Observation<'_>)) -> Embedded {
     let mut observations = Vec::new();
     let result =
         onejudge::cli::run_plan_observing_reporting_failure(plan, &mut |seen: &Observation<'_>| {
             observations.push(serde_json::to_string(seen).unwrap());
+            watch(seen);
             ControlFlow::Continue(())
         });
     Embedded {
@@ -1836,7 +1842,7 @@ fn noted(
     let judge = sandbox.harness_config("judge.toml", Some(DOMAIN), &[DOMAIN], &passing("judge"));
     let held = sandbox.root.join("turn.held");
     let (task, mut planted) = worker_task(&format!(
-        " {} [[redirect-reply:{}]]",
+        " {} [[redirect-reply:{}]] [[think:the last activity]]",
         hold(&held),
         canary("replacement-reply")
     ));
@@ -1853,8 +1859,19 @@ fn noted(
         let held = held.clone();
         move || send(&notes, &held)
     });
-    let embedded = embed(sandbox.plan(&yaml).unwrap().with_notes(inbox));
+    let observed = activity_observed(&held);
+    let embedded = embed_watched(sandbox.plan(&yaml).unwrap().with_notes(inbox), |seen| {
+        if matches!(seen, Observation::Action(action) if action.event.kind == "reasoning") {
+            std::fs::write(&observed, b"seen\n").unwrap();
+        }
+    });
     (embedded, sending.join().unwrap(), planted)
+}
+
+/// Written once the engine has read the worker's last scripted activity, which
+/// can be after the worker's turn published `held`.
+fn activity_observed(held: &Path) -> PathBuf {
+    held.with_extension("observed")
 }
 
 fn release(held: &Path) {
@@ -1944,11 +1961,21 @@ fn an_interrupt_a_sealed_turn_refuses_leaves_nothing_of_the_refusal() {
     sandbox.opener(&domain);
     // The turn has answered and the run is still alive, its socket listening:
     // the redirect reaches oneharness and is refused, and the note waits.
+    // What the turn changed on disk arrives after the refusal, and is no activity
+    // to offer the note again at.
     let (embedded, answer, planted) = noted(
         &sandbox,
-        |held| format!("[[linger-after-result:{HOLD_MS}:{}]]", held.display()),
+        |held| {
+            format!("[[await-snapshot]][[shell:echo changed> changed.txt]][[linger-after-result:{HOLD_MS}:{}]]", held.display())
+        },
         |notes, held| {
             support::await_path(held, "the worker's turn never ended");
+            // A refused note is offered again at the turn's next activity, so
+            // one sent while some is still unread would be refused twice.
+            support::await_path(
+                &activity_observed(held),
+                "the worker's activity never arrived",
+            );
             let offer = notes
                 .offer(onejudge::Note::to(
                     onejudge::Addressee::Worker,
@@ -1972,6 +1999,13 @@ fn an_interrupt_a_sealed_turn_refuses_leaves_nothing_of_the_refusal() {
     assert_clean("the note's answer", &format!("{answer:?}"));
 
     assert_clean("the library seam", &embedded.everything());
+    assert!(
+        embedded
+            .observations
+            .iter()
+            .any(|seen| seen.contains("files_changed")),
+        "the turn's file change reached the observer"
+    );
     let summary = embedded.result.as_ref().expect("the run completes");
     let report = serde_json::to_value(&summary.report).unwrap();
     assert_sealed_shape(&report, "completed", None);

@@ -426,6 +426,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -747,6 +748,15 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "http"
@@ -1233,9 +1243,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneharness"
-version = "0.41.0"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfee5fdadf484680c0a5ccbe6ff08e654235b7670c09529dab8c18ce36896520"
+checksum = "fcbbcf87576a94fa5372034fa2054af20b8a0e59a6a1c9fb41f0408f1a75d5f6"
 dependencies = [
  "clap",
  "libc",
@@ -1247,16 +1257,18 @@ dependencies = [
 
 [[package]]
 name = "oneharness-core"
-version = "0.44.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f2e28622cdb1c521baed8abd2f059e98710bd5c1ae3b4951d6ec771d84b1b88"
+checksum = "eb5101da5e11bff54f7608a2ccc9a5543d91442b104af06cf658b76b7d9fcc62"
 dependencies = [
  "chacha20poly1305",
  "fs2",
+ "hmac",
  "image",
  "jsonschema 0.33.0",
  "keyring",
  "libc",
+ "onemessagebus",
  "regex",
  "schemars",
  "serde",
@@ -1361,9 +1373,9 @@ dependencies = [
 
 [[package]]
 name = "onemessagebus"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bef2257422931cc5073695441c1a11d8298e5ddc3cc98b0fc31b8b914855dc8"
+checksum = "e4eccf10194f894241a4ef453a26482bd9fb223514e2ffff2e5b715c0f4da69e"
 dependencies = [
  "getrandom 0.3.4",
  "jsonschema 0.56.0",
