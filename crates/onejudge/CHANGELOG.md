@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.31.1...onejudge-v0.32.0) - 2027-01-01
+
+### Fixed
+
+- *(deps)* [**breaking**] link the oneharness-core that records how a Codex turn starts ([#333](https://github.com/nickderobertis/onejudge/pull/333))
+
 ## [0.31.1](https://github.com/nickderobertis/onejudge/compare/onejudge-v0.31.0...onejudge-v0.31.1) - 2027-01-01
 
 ### Fixed
