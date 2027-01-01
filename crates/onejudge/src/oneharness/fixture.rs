@@ -58,6 +58,7 @@ pub(crate) fn result(harness_id: &str, text: &str) -> RunResult {
         overlay_env: std::collections::BTreeMap::new(),
         overlay_timings: None,
         codex_reindex: None,
+        startup: None,
         skills: Vec::new(),
         skills_invoked: None,
         domain: None,
@@ -209,6 +210,7 @@ pub(crate) fn record(harness_id: &str) -> HistoryRecord {
         // oneharness leaves it absent here and so does the fixture.
         work: None,
         error: None,
+        startup: None,
         skills: Vec::new(),
         domain: None,
         text_chars: None,

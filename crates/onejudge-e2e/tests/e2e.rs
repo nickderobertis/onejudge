@@ -4002,6 +4002,149 @@ fn an_in_process_codex_turn_whose_shared_app_server_dies_fails_classified() {
     );
 }
 
+/// Add a judge to a [`shared_codex_project`]: `claude-code`, played by the
+/// double, recording into the same history.
+#[cfg(unix)]
+fn judged_codex_provider(dir: &std::path::Path) -> OneharnessProvider {
+    let config = dir.join("judge.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "harnesses = [\"claude-code\"]\nhistory_dir = {:?}\n\n[harness.claude-code]\nbin = {:?}\n",
+            dir.join("history").display().to_string(),
+            doubles::fake_harness(),
+        ),
+    )
+    .unwrap();
+    OneharnessProvider::new()
+        .with_judge_config(config)
+        .with_control(true)
+}
+
+/// A conversation whose supervisor sends the worker back once and then passes it.
+#[cfg(unix)]
+fn two_turn_conversation(dir: &std::path::Path, instructions: &str) -> Conversation {
+    Conversation::multi_turn(
+        Skill::new("demo", dir.to_str().unwrap(), instructions),
+        format!(
+            "do it [[artifact-evaluator:{}]][[artifact-supervisor-turns:2]]",
+            dir.join("judge-prompts").display()
+        ),
+        SimulatedUser::new("review").max_turns(3),
+    )
+}
+
+/// The history records of the worker's turns, in turn order.
+#[cfg(unix)]
+fn worker_records(
+    dir: &std::path::Path,
+    telemetry: &onejudge::Telemetry,
+) -> Vec<oneharness_core::domain::history::HistoryRecord> {
+    telemetry
+        .attribution
+        .iter()
+        .filter(|turn| turn.role == onejudge::TelemetryRole::Agent)
+        .map(|turn| {
+            let id = turn.candidates[0].history_id.as_ref().expect("recorded");
+            oneharness_core::io::history::find_record_by_id(
+                &dir.join("history"),
+                id.parse().unwrap(),
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_resumed_codex_conversation_is_judged_and_records_how_each_turn_started() {
+    let dir = shared_codex_project("codex-conversation");
+    let record = dir.join("app-server.jsonl");
+    let provider = judged_codex_provider(&dir);
+    let outcome = Engine::new(&provider, settings())
+        .run(&two_turn_conversation(
+            &dir,
+            &format!(
+                "[[reply:first pass]] [[reply-resumed:second pass]] [[record-harness:{}]]",
+                record.display()
+            ),
+        ))
+        .unwrap();
+
+    let said: Vec<_> = outcome
+        .transcript
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(said[1..], ["first pass", "keep going", "second pass"]);
+    assert_eq!(
+        outcome.completion_reason.as_deref(),
+        Some("artifacts named")
+    );
+
+    let served: Vec<serde_json::Value> = std::fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(served.len(), 2, "{served:?}");
+    assert_eq!(served[0]["server_pid"], served[1]["server_pid"]);
+    assert_eq!(served[0]["thread"], served[1]["thread"]);
+    assert_eq!(
+        served[0]["opening"],
+        serde_json::json!({"method": "thread/start"})
+    );
+    // Without `excludeTurns`, opening the thread slows with every compaction.
+    assert_eq!(
+        served[1]["opening"],
+        serde_json::json!({"method": "thread/resume", "exclude_turns": true})
+    );
+
+    let records = worker_records(&dir, outcome.telemetry.as_ref().unwrap());
+    assert_eq!(records.len(), 2);
+    for turn in &records {
+        assert_eq!(turn.harness, "codex");
+        let startup = turn.startup.expect("a Codex turn records how it started");
+        let instants = [
+            startup.server_ready_ms,
+            startup.thread_open_sent_ms,
+            startup.thread_opened_ms,
+            startup.turn_started_ms,
+        ]
+        .map(|instant| instant.unwrap_or_else(|| panic!("an instant is missing: {startup:?}")));
+        assert!(instants.is_sorted(), "{startup:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_conversation_whose_server_dies_under_the_resumed_turn_fails_with_its_record() {
+    let dir = shared_codex_project("codex-conversation-lost");
+    let provider = judged_codex_provider(&dir);
+    let engine = Engine::new(&provider, settings());
+    let err = engine
+        .run(&two_turn_conversation(
+            &dir,
+            "[[reply:codex reply]] [[app-server-exit-on-resume]]",
+        ))
+        .expect_err("a turn whose server died is not a turn");
+    assert!(
+        err.to_string().contains("(codex [app-server-lost])"),
+        "{err}"
+    );
+
+    let records = worker_records(&dir, &engine.telemetry().unwrap());
+    assert_eq!(records.len(), 2, "the lost turn is recorded too");
+    assert_eq!(records[0].text.as_deref(), Some("codex reply"));
+    assert!(records[0].startup.unwrap().turn_started_ms.is_some());
+    assert!(
+        records[1].startup.unwrap().thread_opened_ms.is_some(),
+        "the lost turn keeps the instants it reached: {:?}",
+        records[1].startup
+    );
+}
+
 #[test]
 fn the_linked_core_writes_a_history_pointer_for_every_run_and_reads_it_back_typed() {
     // What the 0.17.0 floor (gated in `cli/mod.rs`) is for, driven end to end.
